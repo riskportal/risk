@@ -3,6 +3,7 @@ risk/network/plotter/_labels
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 """
 
+import re
 from typing import Any, Dict, List, Tuple, Union
 
 import matplotlib.pyplot as plt
@@ -730,6 +731,36 @@ class Labels:
             random_seed=random_seed,
         )
 
+    def _break_long_words(self, words: List[str], max_chars_per_line: int) -> List[str]:
+        """
+        Break each word longer than a line after its hyphens into pieces that fit, so that a long
+        hyphenated word is kept rather than dropped.
+
+        Args:
+            words (List[str]): List of words to break.
+            max_chars_per_line (int): Maximum number of characters in a line to display.
+
+        Returns:
+            List[str]: The words, with each word too long for a line broken into pieces.
+        """
+        broken_words = []
+        for word in words:
+            # A word that fits, or has no hyphen to break at, is left as it is
+            if len(word) <= max_chars_per_line or "-" not in word:
+                broken_words.append(word)
+                continue
+
+            piece = ""
+            for part in re.split(r"(?<=-)", word):
+                if piece and len(piece) + len(part) > max_chars_per_line:
+                    broken_words.append(piece)
+                    piece = part
+                else:
+                    piece += part
+            broken_words.append(piece)
+
+        return broken_words
+
     def _combine_words(
         self, words: List[str], max_chars_per_line: int, max_label_lines: int
     ) -> str:
@@ -785,7 +816,8 @@ class Labels:
 
             return combined_lines
 
-        # Main logic: start with max_label_lines number of words
+        # Main logic: break words too long for a line, then start with max_label_lines number of words
+        words = self._break_long_words(words, max_chars_per_line)
         combined_lines = try_combinations(words[:max_label_lines])
         remaining_words = words[max_label_lines:]  # Remaining words after the initial batch
         # Track words that have already been added

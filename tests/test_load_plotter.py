@@ -476,6 +476,42 @@ def test_label_positions_are_empty_without_labeled_domains(graph):
         plt.close("all")
 
 
+def test_combine_words_breaks_a_long_hyphenated_word_at_its_hyphen(graph):
+    """
+    Test that a hyphenated word longer than a line is broken after its hyphen instead of dropped.
+
+    Args:
+        graph: The graph object whose labels are combined.
+    """
+    _, ax = plt.subplots()
+    try:
+        labeler = Labels(graph=graph, ax=ax)
+
+        combined = labeler._combine_words(["interferon-gamma", "response"], 12, 4)
+
+        assert combined == TERM_DELIMITER.join(["interferon-", "gamma", "response"])
+    finally:
+        plt.close("all")
+
+
+def test_combine_words_keeps_a_word_that_fits_or_has_no_hyphen(graph):
+    """
+    Test that a word that fits a line is left whole and a word too long with no hyphen is still dropped.
+
+    Args:
+        graph: The graph object whose labels are combined.
+    """
+    _, ax = plt.subplots()
+    try:
+        labeler = Labels(graph=graph, ax=ax)
+
+        combined = labeler._combine_words(["fits-ok", "gluconeogenesis"], 12, 4)
+
+        assert combined == "fits-ok"
+    finally:
+        plt.close("all")
+
+
 def test_plot_sublabel(risk_obj, graph):
     """
     Test plotting a sublabel on the network using the plotter.
