@@ -12,7 +12,7 @@ import matplotlib.pyplot as plt
 import pytest
 
 from risk.network.plotter._labels import Labels, TERM_DELIMITER
-from risk.network.plotter._utils.colors import to_rgba
+from risk.network.plotter._utils.colors import _blend_colors_perceptually, to_rgba
 
 # NOTE: Displaying plots during testing can cause the program to hang. Avoid including plot displays in tests.
 matplotlib.use("Agg")  # non-GUI backend
@@ -459,6 +459,17 @@ def test_label_positions_turn_the_ring_to_shorten_the_total_distance(graph):
         ) < labeler._calculate_total_distance(unturned, centroids)
     finally:
         plt.close("all")
+
+
+def test_blended_colors_stay_within_the_unit_range():
+    """
+    Test that blending opaque colors never rounds a channel above 1, which to_rgba would reject.
+    """
+    significances = [0.6984467305709401, 0.3989214239791038, 0.14509650502241123]  # rounds to 1.0000000000000002
+    blended = _blend_colors_perceptually([(0.2, 0.4, 0.9, 1.0)] * 3, significances)
+
+    assert max(blended) <= 1.0
+    to_rgba(color=blended, alpha=None)  # raised ValueError before the clip
 
 
 def test_label_target_is_the_nearest_node_that_is_not_stray():

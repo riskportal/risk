@@ -291,7 +291,8 @@ def _blend_colors_perceptually(
     blended_color = [channel ** (1 / gamma) for channel in blended_color]
     # Average the alpha channel separately (no gamma correction on alpha)
     alpha = np.dot(proportions, [color[3] for color in colors])
-    return tuple(blended_color + [alpha])
+    # Proportions sum to 1 only up to rounding, so clip: a channel of 1.0000000000000002 is not a valid color
+    return tuple(np.clip(blended_color + [alpha], 0.0, 1.0))
 
 
 def _transform_colors(
