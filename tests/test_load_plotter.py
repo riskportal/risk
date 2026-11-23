@@ -10,9 +10,11 @@ import matplotlib
 import numpy as np
 import matplotlib.pyplot as plt
 import pytest
+from matplotlib.path import Path
 
 from risk.network.plotter._labels import Labels, TERM_DELIMITER
 from risk.network.plotter._utils.colors import _blend_colors_perceptually, to_rgba
+from risk.network.plotter._utils.layout import FITTED_MARGIN, calculate_fitted_perimeter
 
 # NOTE: Displaying plots during testing can cause the program to hang. Avoid including plot displays in tests.
 matplotlib.use("Agg")  # non-GUI backend
@@ -62,44 +64,22 @@ def plot_title(plotter):
         plt.close("all")
 
 
-def plot_circle_perimeter(plotter):
+def plot_perimeter(plotter):
     """
-    Plot a circle perimeter around the network using the plotter.
+    Plot a perimeter around the network using the plotter.
 
     Args:
         plotter: The initialized plotter object.
     """
     try:
-        plotter.plot_circle_perimeter(
+        plotter.plot_perimeter(
+            kind="circle",
             scale=1.05,
             center_offset_x=0.0,
             center_offset_y=0.0,
             linestyle="dashed",
             linewidth=1.5,
             color="black",
-            outline_alpha=1.0,
-            fill_alpha=0.0,
-        )
-    finally:
-        plt.close("all")
-
-
-def plot_contour_perimeter(plotter):
-    """
-    Plot a contour perimeter around the network using KDE-based contour.
-
-    Args:
-        plotter: The initialized plotter object.
-    """
-    try:
-        plotter.plot_contour_perimeter(
-            scale=1.0,
-            levels=5,
-            bandwidth=0.8,
-            grid_size=250,
-            color="black",
-            linestyle="solid",
-            linewidth=1.5,
             outline_alpha=1.0,
             fill_alpha=0.0,
         )
@@ -329,32 +309,51 @@ def test_plot_title(risk_obj, graph):
     assert plotter is not None  # Ensure the plotter is initialized
 
 
-def test_plot_circle_perimeter(risk_obj, graph):
+def test_plot_perimeter(risk_obj, graph):
     """
-    Test plotting a circle perimeter around the network using the plotter.
+    Test plotting a perimeter around the network using the plotter.
 
     Args:
         risk_obj: The RISK object instance used for plotting.
         graph: The graph object to be plotted.
     """
     plotter = initialize_plotter(risk_obj, graph)
-    plot_circle_perimeter(plotter)
+    plot_perimeter(plotter)
 
     assert plotter is not None  # Ensure the plotter is initialized
 
 
-def test_plot_contour_perimeter(risk_obj, graph):
+def test_fitted_perimeter_closes_round_every_node_and_follows_a_square():
     """
-    Test plotting a contour perimeter around the network using the plotter.
+    Test that the fitted perimeter holds every node and, for a square network, is the square grown by the margin.
+    """
+    rng = np.random.default_rng(0)
+    nodes = rng.normal(size=(200, 2))
+    perimeter = calculate_fitted_perimeter(nodes)
+    hull = Path(perimeter)
+    assert all(hull.contains_points(nodes))
+
+    square = np.array([[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0]])
+    margin = 10.0 / 2 * FITTED_MARGIN
+    assert perimeter_bounds(calculate_fitted_perimeter(square)) == pytest.approx(
+        (-margin, -margin, 10.0 + margin, 10.0 + margin)
+    )
+
+
+def test_plot_perimeter_rejects_an_unknown_kind(risk_obj, graph):
+    """
+    Test that an unknown perimeter kind is an error that names the allowed kinds.
 
     Args:
         risk_obj: The RISK object instance used for plotting.
         graph: The graph object to be plotted.
     """
     plotter = initialize_plotter(risk_obj, graph)
-    plot_contour_perimeter(plotter)
-
-    assert plotter is not None  # Ensure the plotter is initialized
+    try:
+        with pytest.raises(ValueError, match="'circle' or 'fitted'"):
+            plotter.plot_perimeter(kind="contour")
+    finally:
+        plt.close("all")
 
 
 def test_plot_network(risk_obj, graph):
@@ -647,6 +646,7 @@ def test_plot_title_with_custom_params(
         plt.close("all")
 
 
+@pytest.mark.parametrize("kind", ["circle", "fitted"])
 @pytest.mark.parametrize(
     "color, outline_alpha, fill_alpha, scale, linestyle, linewidth, center_offset_x, center_offset_y",
     [
@@ -682,9 +682,10 @@ def test_plot_title_with_custom_params(
         ),  # Test case 3
     ],
 )
-def test_plot_circle_perimeter_with_custom_params(
+def test_plot_perimeter_with_custom_params(
     risk_obj,
     graph,
+    kind,
     color,
     outline_alpha,
     fill_alpha,
@@ -695,11 +696,12 @@ def test_plot_circle_perimeter_with_custom_params(
     center_offset_y,
 ):
     """
-    Test plot_circle_perimeter with different color, alpha, and style parameters.
+    Test plot_perimeter with different color, alpha, and style parameters.
 
     Args:
         risk_obj: The RISK object instance used for plotting.
         graph: The graph object to be plotted.
+        kind: The shape of the perimeter.
         color: The color parameter for the perimeter.
         outline_alpha: The transparency of the perimeter (outline).
         fill_alpha: The transparency of the circle's fill.
@@ -711,86 +713,14 @@ def test_plot_circle_perimeter_with_custom_params(
     """
     plotter = initialize_plotter(risk_obj, graph)
     try:
-        plotter.plot_circle_perimeter(
+        plotter.plot_perimeter(
+            kind=kind,
             scale=scale,
             center_offset_x=center_offset_x,
             center_offset_y=center_offset_y,
             linestyle=linestyle,
             linewidth=linewidth,
             color=color,
-            outline_alpha=outline_alpha,
-            fill_alpha=fill_alpha,
-        )
-    finally:
-        plt.close("all")
-
-
-@pytest.mark.parametrize(
-    "scale, levels, bandwidth, grid_size, color, linestyle, linewidth, outline_alpha, fill_alpha",
-    [
-        (
-            1.0,
-            3,
-            0.8,
-            250,
-            "black",
-            "solid",
-            1.5,
-            None,
-            None,
-        ),  # Test case 1
-        (
-            1.1,
-            5,
-            1.0,
-            300,
-            (0.5, 0.8, 1.0),
-            "dashed",
-            2.0,
-            1.0,
-            0.5,
-        ),  # Test case 2
-    ],
-)
-def test_plot_contour_perimeter_with_custom_params(
-    risk_obj,
-    graph,
-    scale,
-    levels,
-    bandwidth,
-    grid_size,
-    color,
-    linestyle,
-    linewidth,
-    outline_alpha,
-    fill_alpha,
-):
-    """
-    Test plot_contour_perimeter with different contour and alpha parameters.
-
-    Args:
-        risk_obj: The RISK object instance used for plotting.
-        graph: The graph object to be plotted.
-        scale: Scaling factor for the contour size.
-        levels: Number of contour levels.
-        bandwidth: Bandwidth for the KDE smoothing.
-        grid_size: Grid size for the KDE computation.
-        color: Color of the contour perimeter.
-        linestyle: Line style of the contour.
-        linewidth: Line width of the contour perimeter.
-        outline_alpha: Transparency of the contour outline.
-        fill_alpha: Transparency of the contour fill.
-    """
-    plotter = initialize_plotter(risk_obj, graph)
-    try:
-        plotter.plot_contour_perimeter(
-            scale=scale,
-            levels=levels,
-            bandwidth=bandwidth,
-            grid_size=grid_size,
-            color=color,
-            linestyle=linestyle,
-            linewidth=linewidth,
             outline_alpha=outline_alpha,
             fill_alpha=fill_alpha,
         )
@@ -2188,3 +2118,16 @@ def test_plot_with_fully_pruned_domain_skips_it(risk_obj, graph):
         assert str(hidden_domain_id) not in drawn_text
     finally:
         plt.close("all")
+
+
+def perimeter_bounds(vertices):
+    """
+    Return the bounding box of polygon vertices.
+
+    Args:
+        vertices: Array of polygon vertices (x, y).
+
+    Returns:
+        tuple: (x_min, y_min, x_max, y_max).
+    """
+    return (*vertices.min(axis=0), *vertices.max(axis=0))
