@@ -4,6 +4,7 @@ tests/test_load_plotter
 """
 
 import copy
+from types import SimpleNamespace
 
 import matplotlib
 import numpy as np
@@ -456,6 +457,32 @@ def test_label_positions_turn_the_ring_to_shorten_the_total_distance(graph):
         assert labeler._calculate_total_distance(
             turned, centroids
         ) < labeler._calculate_total_distance(unturned, centroids)
+    finally:
+        plt.close("all")
+
+
+def test_label_target_is_the_nearest_node_that_is_not_stray():
+    """
+    Test that a label's arrow ends on the domain's node nearest the label and skips a stray node.
+    """
+    _, ax = plt.subplots()
+    try:
+        coordinates = np.array(
+            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.5, 0.5], [9.0, 0.5]]
+        )
+        labeler = Labels(graph=SimpleNamespace(node_coordinates=coordinates), ax=ax)
+        nodes = list(range(len(coordinates)))
+        centroid = coordinates[4]
+
+        # The stray node (9, 0.5) is nearest the label but lies beyond the fence
+        target = labeler._calculate_label_target(nodes, centroid, (10.0, 0.5))
+        assert np.array_equal(target, [1.0, 0.0])
+        # From the left, the nearest node is the body's own
+        target = labeler._calculate_label_target(nodes, centroid, (-5.0, 1.0))
+        assert np.array_equal(target, [0.0, 1.0])
+        # Three nodes or fewer have no fence, so the nearest node is taken
+        target = labeler._calculate_label_target([0, 1, 5], coordinates[0], (10.0, 0.5))
+        assert np.array_equal(target, [9.0, 0.5])
     finally:
         plt.close("all")
 
