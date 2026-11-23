@@ -12,11 +12,17 @@ import pandas as pd
 
 from ...log import params
 from ..graph import Graph
-from ._utils import calculate_bounding_box, get_annotated_domain_colors, to_rgba
+from ._utils import (
+    calculate_bounding_box,
+    get_annotated_domain_colors,
+    slide_labels_inward,
+    to_rgba,
+)
 
 TERM_DELIMITER = "::::"  # String used to separate multiple domain terms when constructing composite domain labels
 RING_TURNS = 24  # Starting angles tried for the label ring within one spacing between labels
 FENCE_RANGES = 1.5  # Tukey's upper fence: interquartile ranges past the upper quartile mark an outlier node
+LABEL_MARGIN = 0.4  # Room kept round a fitted label, as a share of one line of its text
 MIN_NODES_FOR_FENCE = 4  # Fewer nodes have no quartiles worth fencing, so none is an outlier
 
 
@@ -59,6 +65,7 @@ class Labels:
         ids_to_keep: Union[List, Tuple, np.ndarray, None] = None,
         ids_to_labels: Union[Dict[int, str], None] = None,
         label_mode: str = "compressed",
+        placement: str = "ring",
     ) -> None:
         """
         Annotate the network graph with labels for different domains, positioned around the network for clarity.
@@ -99,8 +106,12 @@ class Labels:
                 across a domain's terms, or "top_term" for the domain's highest-scoring annotation term, kept verbatim. In "top_term"
                 mode, `words_to_omit`, `min_chars_per_line`, and `min_label_lines` do not apply, as with `ids_to_labels`, which takes
                 precedence in either mode. Defaults to "compressed".
+            placement (str, optional): Where labels stand. "ring" places them on a ring around the network. "fitted" starts
+                them on the ring, then slides each in toward its domain until it would touch a node or another label, which
+                suits a small network or a subnetwork. Defaults to "ring".
 
         Raises:
+            ValueError: If `placement` is not "ring" or "fitted".
             ValueError: If `label_mode` is not "compressed" or "top_term".
             ValueError: If the number of provided `ids_to_keep` exceeds `max_labels`.
         """
@@ -131,8 +142,12 @@ class Labels:
             label_ids_to_keep=ids_to_keep,
             label_ids_to_labels=ids_to_labels,
             label_mode=label_mode,
+            label_placement=placement,
         )
 
+        # Validate placement before any label processing
+        if placement not in ("ring", "fitted"):
+            raise ValueError(f"Invalid placement '{placement}'. Allowed values are 'ring' or 'fitted'.")
         # Validate label_mode before any label processing
         if label_mode not in ("compressed", "top_term"):
             raise ValueError(
@@ -211,6 +226,15 @@ class Labels:
         best_label_positions = self._calculate_best_label_positions(
             filtered_domain_centroids, center, radius, offset
         )
+        # Split by special key TERM_DELIMITER into the lines each label is drawn in
+        label_texts = {
+            domain: self._format_label(filtered_domain_terms[domain], fontcase)
+            for domain in best_label_positions
+        }
+        if placement == "fitted":
+            best_label_positions = self._fit_label_positions(
+                best_label_positions, label_texts, filtered_domain_centroids, font, fontsize
+            )
         # Convert all domain colors to RGBA using the to_rgba helper function
         fontcolor_rgba = to_rgba(
             color=fontcolor,
@@ -230,12 +254,8 @@ class Labels:
                 filtered_domain_centroids[domain],
                 pos,
             )
-            # Split by special key TERM_DELIMITER to split annotation into multiple lines
-            terms = filtered_domain_terms[domain].split(TERM_DELIMITER)
-            if fontcase is not None:
-                terms = self._apply_str_transformation(words=terms, transformation=fontcase)
             self.ax.annotate(
-                "\n".join(terms),
+                label_texts[domain],
                 xy=target,
                 xytext=pos,
                 textcoords="data",
@@ -409,6 +429,82 @@ class Labels:
         # Map the domain to the coordinates of its central node
         domain_central_node = node_positions[central_node_idx]
         return domain_central_node
+
+    def _format_label(self, domain_terms: str, fontcase: Union[str, Dict[str, str], None]) -> str:
+        """
+        Turn a domain's terms into the text of its label, one term per line.
+
+        Args:
+            domain_terms (str): The domain's terms joined by TERM_DELIMITER.
+            fontcase (str, Dict[str, str], None): Case transformation applied to the words, as in `plot_labels`.
+
+        Returns:
+            str: The label's text.
+        """
+        terms = domain_terms.split(TERM_DELIMITER)
+        if fontcase is not None:
+            terms = self._apply_str_transformation(words=terms, transformation=fontcase)
+        return "\n".join(terms)
+
+    def _fit_label_positions(
+        self,
+        label_positions: Dict[int, np.ndarray],
+        label_texts: Dict[int, str],
+        domain_centroids: Dict[int, np.ndarray],
+        font: str,
+        fontsize: int,
+    ) -> Dict[int, np.ndarray]:
+        """
+        Slide labels in from their ring places toward their domains, as far as they fit.
+
+        Args:
+            label_positions (Dict[int, np.ndarray]): Ring place of each label, by domain.
+            label_texts (Dict[int, str]): Text of each label, by domain.
+            domain_centroids (Dict[int, np.ndarray]): Central node of each labeled domain.
+            font (str): Font of the label text.
+            fontsize (int): Font size of the label text.
+
+        Returns:
+            Dict[int, np.ndarray]: Fitted place of each label, in the order of `label_positions`.
+        """
+        targets = {
+            domain: self._calculate_label_target(
+                self.graph.domain_id_to_displayed_node_ids_map[domain],
+                domain_centroids[domain],
+                position,
+            )
+            for domain, position in label_positions.items()
+        }
+        half_sizes = {
+            domain: self._measure_label_half_size(text, font, fontsize)
+            for domain, text in label_texts.items()
+        }
+        return slide_labels_inward(
+            label_positions, targets, half_sizes, self.graph.node_coordinates
+        )
+
+    def _measure_label_half_size(
+        self, text: str, font: str, fontsize: int
+    ) -> Tuple[float, float]:
+        """
+        Measure half the width and height of a label in data units, with the room kept round it.
+
+        Args:
+            text (str): Text of the label.
+            font (str): Font of the label text.
+            fontsize (int): Font size of the label text.
+
+        Returns:
+            Tuple[float, float]: Half width and half height, margin included.
+        """
+        artist = self.ax.text(0, 0, text, fontsize=fontsize, fontname=font)
+        try:
+            corners = self.ax.transData.inverted().transform(artist.get_window_extent().get_points())
+        finally:
+            artist.remove()
+        width, height = np.abs(corners[1] - corners[0])
+        margin = LABEL_MARGIN * height / (text.count("\n") + 1)
+        return width / 2 + margin, height / 2 + margin
 
     def _calculate_label_target(
         self, nodes: List, centroid: np.ndarray, label_position: Tuple[float, float]

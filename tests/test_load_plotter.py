@@ -11,9 +11,11 @@ import numpy as np
 import matplotlib.pyplot as plt
 import pytest
 from matplotlib.path import Path
+from matplotlib.text import Annotation
 
 from risk.network.plotter._labels import Labels, TERM_DELIMITER
 from risk.network.plotter._utils.colors import _blend_colors_perceptually, to_rgba
+from risk.network.plotter._utils.placement import slide_labels_inward
 from risk.network.plotter._utils.layout import FITTED_MARGIN, calculate_fitted_perimeter
 
 # NOTE: Displaying plots during testing can cause the program to hang. Avoid including plot displays in tests.
@@ -469,6 +471,82 @@ def test_blended_colors_stay_within_the_unit_range():
 
     assert max(blended) <= 1.0
     to_rgba(color=blended, alpha=None)  # raised ValueError before the clip
+
+
+def test_slide_labels_inward_stops_at_a_node_and_clears_other_labels():
+    """
+    Test that a label slides in until its box would touch a node, and a second label stops behind the first.
+    """
+    nodes = np.array([[3.0, 0.0], [0.0, 0.0]])
+    half = (1.0, 0.5)
+    placed = slide_labels_inward(
+        starts={1: np.array([10.0, 0.0]), 2: np.array([12.0, 0.0])},
+        targets={1: np.array([0.0, 0.0]), 2: np.array([0.0, 0.0])},
+        half_sizes={1: half, 2: half},
+        node_coordinates=nodes,
+    )
+
+    # Label 1's left edge stops at the node (x = 3); label 2 stops against label 1's right edge
+    assert 4.0 <= placed[1][0] < 4.0 + 0.3 * 0.5
+    assert placed[2][0] >= placed[1][0] + 2 * half[0]
+    assert list(placed) == [1, 2]  # the order of the starts is kept
+
+
+def test_slide_labels_inward_moves_a_label_out_when_its_start_is_blocked():
+    """
+    Test that a label that starts on a node moves away from its target to the first free place.
+    """
+    nodes = np.array([[10.0, 0.0]])
+    placed = slide_labels_inward(
+        starts={1: np.array([10.0, 0.0])},
+        targets={1: np.array([0.0, 0.0])},
+        half_sizes={1: (1.0, 0.5)},
+        node_coordinates=nodes,
+    )
+
+    assert placed[1][0] > 10.0 + 1.0  # clear of the node, on the side away from the target
+
+
+def test_plot_labels_fitted_keeps_labels_off_nodes_and_each_other(risk_obj, graph):
+    """
+    Test that fitted placement clears the nodes the ring lays labels over, and that an unknown placement is an error.
+
+    Args:
+        risk_obj: The RISK object instance used for plotting.
+        graph: The graph object to be plotted.
+    """
+
+    def labels_on_nodes(placement):
+        plotter = initialize_plotter(risk_obj, graph)
+        try:
+            plotter.plot_labels(placement=placement)
+            on_nodes = 0
+            for label in (a for a in plotter.ax.texts if isinstance(a, Annotation)):
+                half_width, half_height = plotter._measure_label_half_size(
+                    label.get_text(), "DejaVu Sans", 10
+                )
+                x, y = label.xyann
+                nodes = graph.node_coordinates
+                on_nodes += bool(
+                    (
+                        (nodes[:, 0] > x - half_width)
+                        & (nodes[:, 0] < x + half_width)
+                        & (nodes[:, 1] > y - half_height)
+                        & (nodes[:, 1] < y + half_height)
+                    ).any()
+                )
+            return on_nodes
+        finally:
+            plt.close("all")
+
+    assert labels_on_nodes("ring") > 0  # the test network is a square, so the ring crosses its corners
+    assert labels_on_nodes("fitted") == 0
+    plotter = initialize_plotter(risk_obj, graph)
+    try:
+        with pytest.raises(ValueError, match="'ring' or 'fitted'"):
+            plotter.plot_labels(placement="beside")
+    finally:
+        plt.close("all")
 
 
 def test_label_target_is_the_nearest_node_that_is_not_stray():
