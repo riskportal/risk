@@ -349,17 +349,56 @@ def test_min_max_nodes_per_term(risk_obj, cytoscape_network, data_path):
         assert gene_count <= max_nodes, f"Term {term} has too many genes: {gene_count}"
 
 
-def test_get_weighted_description_skips_stopwords_and_boilerplate():
+def test_get_weighted_description_skips_stopwords_but_keeps_other_words():
     """
-    Test that stopwords are matched case-insensitively and boilerplate words are dropped, while the
+    Test that stopwords are matched case-insensitively and nothing else is dropped, while the
     casing of the remaining words is kept.
     """
     description = get_weighted_description(
         pd.Series(["Into RNA metabolic process", "Involved in RNA splicing via spliceosome"]),
         pd.Series([1.0, 1.0]),
+        max_words=None,
     )
 
-    assert set(description.split()) == {"RNA", "metabolic", "splicing", "spliceosome"}
+    assert set(description.split()) == {
+        "RNA",
+        "metabolic",
+        "process",
+        "Involved",
+        "splicing",
+        "via",
+        "spliceosome",
+    }
+
+
+def test_get_weighted_description_lists_each_word_once_without_merging_lookalikes():
+    """
+    Test that words with the same letters stay apart and no word is listed twice.
+    """
+    description = get_weighted_description(
+        pd.Series(["tea eat ate", "tea eat"]), pd.Series([1.0, 2.0])
+    )
+
+    assert sorted(description.split()) == ["ate", "eat", "tea"]
+
+
+def test_get_weighted_description_limits_words_by_weight_and_none_removes_the_limit():
+    """
+    Test that max_words keeps the heaviest words, and None keeps every word.
+    """
+    phrases = pd.Series(["alpha beta gamma delta epsilon zeta eta theta"] * 2 + ["alpha beta"])
+    scores = pd.Series([1.0, 1.0, 1.0])
+
+    assert get_weighted_description(phrases, scores).split() == [
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "epsilon",
+        "zeta",
+    ]
+    assert get_weighted_description(phrases, scores, max_words=2) == "alpha beta"
+    assert len(get_weighted_description(phrases, scores, max_words=None).split()) == 8
 
 
 def _synthetic_terms():
@@ -395,7 +434,7 @@ def test_get_weighted_description_without_rarity_weighs_words_by_frequency():
         pd.Series([1.0, 3.0, 2.0]),
     )
 
-    assert description == "RNA splicing spliceosome regulation metabolic"
+    assert description == "RNA splicing via spliceosome regulation metabolic"
 
 
 def test_get_weighted_description_ranks_shared_words_behind_specific_ones():

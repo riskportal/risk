@@ -44,6 +44,7 @@ class GraphAPI:
         linkage_threshold: Union[float, str] = 0.2,
         min_cluster_size: int = 5,
         max_cluster_size: int = 1000,
+        max_label_words: Union[int, None] = 6,
     ) -> Graph:
         """
         Load and process the network graph, defining top annotations and domains.
@@ -70,6 +71,8 @@ class GraphAPI:
                 Defaults to 0.2.
             min_cluster_size (int, optional): Minimum size for significant clusters. Defaults to 5.
             max_cluster_size (int, optional): Maximum size for significant clusters. Defaults to 1000.
+            max_label_words (int, optional): Maximum number of words in a domain's description. Use
+                None for no limit. Defaults to 6.
 
         Returns:
             Graph: A fully initialized and processed Graph object.
@@ -87,6 +90,7 @@ class GraphAPI:
             linkage_threshold=linkage_threshold,
             min_cluster_size=min_cluster_size,
             max_cluster_size=max_cluster_size,
+            max_label_words=max_label_words,
         )
 
         # Make a copy of the network to avoid modifying the original
@@ -145,6 +149,7 @@ class GraphAPI:
             min_cluster_size=min_cluster_size,
             max_cluster_size=max_cluster_size,
             word_rarity=get_word_rarity(annotation["ordered_annotation"]),
+            max_label_words=max_label_words,
         )
 
         # Resolve each node-domain association's contributing terms and paired raw statistics

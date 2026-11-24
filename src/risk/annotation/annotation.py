@@ -6,7 +6,7 @@ risk/annotation/annotation
 import re
 from collections import Counter
 from itertools import compress
-from typing import Any, Dict, List, Set, Union
+from typing import Any, Dict, List, Union
 
 import networkx as nx
 import numpy as np
@@ -18,10 +18,8 @@ from ..log import logger
 from ._nltk_setup import setup_nltk_resources
 
 
-# Annotation boilerplate that carries no meaning in a domain label
-BOILERPLATE_WORDS = {"via", "involved", "process"}
-# Maximum number of words in a description of specific words
-SPECIFIC_LABEL_WORDS = 6
+# Default maximum number of words in a domain's description
+DEFAULT_MAX_LABEL_WORDS = 6
 
 
 def initialize_nltk():
@@ -33,7 +31,7 @@ def initialize_nltk():
     from nltk.stem import WordNetLemmatizer
 
     global STOP_WORDS, LEMMATIZER
-    STOP_WORDS = set(stopwords.words("english")) | BOILERPLATE_WORDS
+    STOP_WORDS = set(stopwords.words("english"))
     LEMMATIZER = WordNetLemmatizer()
 
 
@@ -229,10 +227,11 @@ def get_weighted_description(
     words_column: pd.Series,
     scores_column: pd.Series,
     word_rarity: Union[Dict[str, float], None] = None,
+    max_words: Union[int, None] = DEFAULT_MAX_LABEL_WORDS,
 ) -> str:
     """
     Generate a weighted description from words and their corresponding scores,
-    using improved weighting logic with normalization, lemmatization, and aggregation.
+    using normalization, lemmatization, and aggregation.
 
     Args:
         words_column (pd.Series): A pandas Series containing strings (phrases) to process.
@@ -240,6 +239,8 @@ def get_weighted_description(
         word_rarity (Dict[str, float], optional): Rarity of each word across the annotation terms,
             from `get_word_rarity`. When provided, words shared by many terms weigh less than words
             specific to a few. Defaults to None (words are not weighed by rarity).
+        max_words (int, optional): Maximum number of words in the description, keeping the heaviest.
+            Use None for no limit. Defaults to 6.
 
     Returns:
         str: A coherent description formed from the most frequent and significant words.
@@ -248,28 +249,12 @@ def get_weighted_description(
     # Describe the phrases by their specific words, if any word is specific
     if word_rarity:
         specific_description = _get_specific_description(
-            words_column, scores_column, weighted_counts, word_rarity
+            words_column, scores_column, weighted_counts, word_rarity, max_words
         )
         if specific_description:
             return specific_description
 
-    # Reconstruct a weighted token list by repeating each token by its aggregated count.
-    weighted_words = []
-    for token, count in weighted_counts.items():
-        weighted_words.extend([token] * count)
-
-    # Combine tokens that match number-word patterns (e.g. "4-alpha"), but do not remove numeric tokens.
-    # All tokens are included in the final list.
-    combined_tokens = []
-    for token in weighted_words:
-        combined_tokens.append(token)
-
-    # Simplify the token list to remove near-duplicates based on the Jaccard index.
-    simplified_words = _simplify_word_list(combined_tokens)
-    # Generate a coherent description from the simplified words.
-    description = _generate_coherent_description(simplified_words)
-
-    return description
+    return _generate_coherent_description(weighted_counts, max_words)
 
 
 def get_word_rarity(terms: List[str], min_terms: int = 30) -> Dict[str, float]:
@@ -303,6 +288,7 @@ def _get_specific_description(
     scores_column: pd.Series,
     weighted_counts: Dict[str, int],
     word_rarity: Dict[str, float],
+    max_words: Union[int, None],
 ) -> str:
     """
     Generate a description from the words that are specific to the given phrases, ordered as they
@@ -313,6 +299,7 @@ def _get_specific_description(
         scores_column (pd.Series): A pandas Series containing significance scores to weigh the terms.
         weighted_counts (Dict[str, int]): The aggregated weight of each token across the phrases.
         word_rarity (Dict[str, float]): Rarity of each word, from `get_word_rarity`.
+        max_words (int, None): Maximum number of words to keep, or None for no limit.
 
     Returns:
         str: The most specific words, or an empty string if no word is specific.
@@ -325,8 +312,8 @@ def _get_specific_description(
     if not specific_counts:
         return ""
 
-    # Keep the heaviest words, one per group of near-duplicates, listed by weight
-    specific_words = _select_representative_words(specific_counts)[:SPECIFIC_LABEL_WORDS]
+    # Keep the heaviest words
+    specific_words = _heaviest_words(specific_counts, max_words)
     # Find the phrase with the most of them, preferring the higher score, then the earlier phrase
     phrase_tokens = [_tokenize_term(phrase) for phrase in words_column]
     scores = scores_column.fillna(float("-inf")).tolist()
@@ -403,103 +390,31 @@ def _get_weighted_counts(words_column: pd.Series, scores_column: pd.Series) -> D
     return weighted_counts
 
 
-def _select_representative_words(
-    word_counts: Dict[str, float], threshold: float = 0.80
-) -> List[str]:
+def _heaviest_words(word_counts: Dict[str, float], max_words: Union[int, None]) -> List[str]:
     """
-    Filter out words that are too similar based on the Jaccard index,
-    keeping the word with the higher aggregated count.
+    List the words by descending weight; words of equal weight keep their order of occurrence.
 
     Args:
-        word_counts (Dict[str, float]): A dictionary mapping each word to its aggregated count.
-        threshold (float, optional): The similarity threshold for the Jaccard index. Defaults to 0.80.
+        word_counts (Dict[str, float]): The aggregated weight of each word.
+        max_words (int, None): Maximum number of words to keep, or None for no limit.
 
     Returns:
-        List[str]: The kept words, ordered by descending count.
+        List[str]: The heaviest words.
     """
-    filtered_words = []
-    used_words = set()
-
-    # Iterate through words sorted by descending weighted frequency
-    for word in sorted(word_counts, key=lambda w: word_counts[w], reverse=True):
-        if word in used_words:
-            continue
-
-        word_set = set(word)
-        # Find similar words (including the current word) based on the Jaccard index
-        similar_words = [
-            other_word
-            for other_word in word_counts
-            if _calculate_jaccard_index(word_set, set(other_word)) >= threshold
-        ]
-        # Choose the word with the highest weighted count among the similar group
-        similar_words.sort(key=lambda w: word_counts[w], reverse=True)
-        best_word = similar_words[0]
-        filtered_words.append(best_word)
-        used_words.update(similar_words)
-
-    return filtered_words
+    return sorted(word_counts, key=lambda word: word_counts[word], reverse=True)[:max_words]
 
 
-def _simplify_word_list(words: List[str], threshold: float = 0.80) -> List[str]:
+def _generate_coherent_description(
+    word_counts: Dict[str, float], max_words: Union[int, None]
+) -> str:
     """
-    Filter out words that are too similar based on the Jaccard index,
-    keeping the word with the higher aggregated count.
+    Join the heaviest words into a description.
 
     Args:
-        words (List[str]): The list of tokens to be filtered.
-        threshold (float, optional): The similarity threshold for the Jaccard index. Defaults to 0.80.
+        word_counts (Dict[str, float]): The aggregated weight of each word.
+        max_words (int, None): Maximum number of words to keep, or None for no limit.
 
     Returns:
-        List[str]: A list of filtered words, where similar words are reduced to the most frequent one.
+        str: The space-separated words by descending weight, or "N/A" if there are none.
     """
-    # Count the occurrences (which reflect the weighted importance)
-    filtered_words = _select_representative_words(Counter(words), threshold)
-    # Preserve the original order (by frequency) from the filtered set
-    final_words = [word for word in words if word in filtered_words]
-
-    return final_words
-
-
-def _calculate_jaccard_index(set1: Set[Any], set2: Set[Any]) -> float:
-    """
-    Calculate the Jaccard index between two sets.
-
-    Args:
-        set1 (Set[Any]): The first set.
-        set2 (Set[Any]): The second set.
-
-    Returns:
-        float: The Jaccard index (intersection over union). Returns 0 if the union is empty.
-    """
-    intersection = len(set1.intersection(set2))
-    union = len(set1.union(set2))
-    return intersection / union if union else 0
-
-
-def _generate_coherent_description(words: List[str]) -> str:
-    """
-    Generate a coherent description from a list of words. If there is only one unique entry,
-    return it directly; otherwise, order the words by frequency and join them into a single
-    string.
-
-    Args:
-        words (List[str]): A list of tokens.
-
-    Returns:
-        str: A coherent, space-separated description.
-    """
-    if not words:
-        return "N/A"
-
-    # If there is only one unique word, return it directly
-    unique_words = set(words)
-    if len(unique_words) == 1:
-        return list(unique_words)[0]
-
-    # Count weighted occurrences and sort in descending order.
-    word_counts = Counter(words)
-    most_common_words = [word for word, _ in word_counts.most_common()]
-    description = " ".join(most_common_words)
-
-    return description
+    return " ".join(_heaviest_words(word_counts, max_words)) or "N/A"
