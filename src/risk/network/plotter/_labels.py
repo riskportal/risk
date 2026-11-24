@@ -802,12 +802,11 @@ class Labels:
         # Set custom labels from significant terms
         terms = self.graph.domain_id_to_domain_terms_map[domain_id].split(" ")
         # Apply words_to_omit and word length constraints
-        if words_to_omit:
-            terms = [
-                term
-                for term in terms
-                if term.lower() not in words_to_omit and len(term) >= min_chars_per_line
-            ]
+        terms = [
+            term
+            for term in terms
+            if term.lower() not in (words_to_omit or []) and len(term) >= min_chars_per_line
+        ]
 
         # Use the combine_words function directly to handle word combinations and length constraints
         compressed_terms = self._combine_words(list(terms), max_chars_per_line, max_label_lines)

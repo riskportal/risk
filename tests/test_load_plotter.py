@@ -2119,6 +2119,33 @@ def test_validate_and_update_domain_ids_to_labels_preserves_term_delimiter(graph
         plt.close("all")
 
 
+def test_min_chars_per_line_applies_without_words_to_omit(graph):
+    """
+    Test that min_chars_per_line drops short words even when no words_to_omit are given.
+
+    Args:
+        graph: The graph object used to initialize the Labels instance.
+    """
+    domain_id = next(iter(graph.domain_id_to_domain_terms_map))
+    saved = graph.domain_id_to_domain_terms_map[domain_id]
+    graph.domain_id_to_domain_terms_map[domain_id] = "ab abcdef abcd"
+    _, ax = plt.subplots()
+    labeler = Labels(graph=graph, ax=ax)
+
+    try:
+        processed = labeler._process_terms(
+            domain_id=domain_id,
+            words_to_omit=None,
+            max_label_lines=int(1e6),
+            min_chars_per_line=4,
+            max_chars_per_line=int(1e6),
+        )
+        assert "ab " not in f"{processed} " and "abcdef" in processed and "abcd" in processed
+    finally:
+        graph.domain_id_to_domain_terms_map[domain_id] = saved
+        plt.close("all")
+
+
 def test_apply_str_transformation_upper(graph):
     """
     Test that _apply_str_transformation converts each label string to uppercase.
