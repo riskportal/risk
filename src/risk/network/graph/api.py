@@ -76,7 +76,18 @@ class GraphAPI:
 
         Returns:
             Graph: A fully initialized and processed Graph object.
+
+        Raises:
+            ValueError: If pval_cutoff, fdr_cutoff, or display_prune_threshold is outside [0, 1].
         """
+        for name, value in (
+            ("pval_cutoff", pval_cutoff),
+            ("fdr_cutoff", fdr_cutoff),
+            ("display_prune_threshold", display_prune_threshold),
+        ):
+            if not 0 <= value <= 1:
+                raise ValueError(f"Invalid {name} {value!r}. Must be between 0 and 1.")
+
         # Log the parameters and display headers
         log_header("Finding significant clusters")
         params.log_graph(

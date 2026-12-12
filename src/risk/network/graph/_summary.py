@@ -3,6 +3,7 @@ risk/network/graph/_summary
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 """
 
+import json
 from typing import Any, Dict, List, Tuple, Union
 
 import numpy as np
@@ -104,7 +105,10 @@ class Summary:
             filepath (str): The path where the JSON file will be saved.
         """
         results = self.load()
-        results.to_json(filepath, orient="records", indent=4)
+        # Preserve small p-values instead of rounding them to zero in pandas' JSON writer.
+        records = results.replace([np.nan, np.inf, -np.inf], None).to_dict(orient="records")
+        with open(filepath, "w", encoding="utf-8") as handle:
+            json.dump(records, handle, indent=4, allow_nan=False)
         logger.info(f"Analysis summary exported to JSON file: {filepath}")
 
     def to_txt(self, filepath: str) -> None:

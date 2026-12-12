@@ -419,9 +419,15 @@ def _create_percentile_limited_subgraph(G: nx.Graph, fraction_shortest_edges: fl
         specified rank fraction.
 
     Raises:
-        ValueError: If no edges with 'length' attributes are found in the graph.
+        ValueError: If the fraction is outside (0, 1] or no edge lengths are found.
         Warning: If the resulting subgraph has no edges after filtering.
     """
+    if not 0 < fraction_shortest_edges <= 1:
+        raise ValueError(
+            f"Invalid fraction_shortest_edges {fraction_shortest_edges!r}. "
+            "Must be greater than 0 and at most 1."
+        )
+
     # Step 1: Extract edges with their lengths
     edges_with_length = [(u, v, d) for u, v, d in G.edges(data=True) if "length" in d]
     if not edges_with_length:
