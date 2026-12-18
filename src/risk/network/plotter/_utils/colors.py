@@ -173,6 +173,30 @@ def _get_domain_ids_to_colors(
     return domain_ids_to_colors
 
 
+# Number of grid cells across the longest layout span, used to decide which domains are neighbors
+_NEIGHBOR_GRID_CELLS = 50
+# Maximum passes of pairwise color swaps and the smallest cost reduction that justifies a swap
+_MAX_SWAP_PASSES = 20
+_MIN_SWAP_GAIN = 1e-9
+# Offset that keeps the swap cost finite when two palette colors are identical
+_DISTANCE_OFFSET = 0.02
+# Linear sRGB to LMS and cube-root LMS to OKLab transforms
+_SRGB_TO_LMS = np.array(
+    [
+        [0.4122214708, 0.5363325363, 0.0514459929],
+        [0.2119034982, 0.6806995451, 0.1073969566],
+        [0.0883024619, 0.2817188376, 0.6299787005],
+    ]
+)
+_LMS_TO_OKLAB = np.array(
+    [
+        [0.2104542553, 0.7936177850, -0.0040720468],
+        [1.9779984951, -2.4285922050, 0.4505937099],
+        [0.0259040371, 0.7827717662, -0.8086757660],
+    ]
+)
+
+
 def _get_domain_neighbors(graph: Graph) -> List[Dict[int, int]]:
     """
     Count spatial cell encounters between displayed domains in insertion order.
@@ -191,7 +215,7 @@ def _get_domain_neighbors(graph: Graph) -> List[Dict[int, int]]:
 
     coordinates = np.asarray(graph.node_coordinates)[:, :2]
     origin = coordinates[node_ids].min(axis=0)
-    cell_size = float(np.ptp(coordinates[node_ids], axis=0).max()) / 50 or 1.0
+    cell_size = float(np.ptp(coordinates[node_ids], axis=0).max()) / _NEIGHBOR_GRID_CELLS or 1.0
     cells = {}
     for index, nodes in enumerate(domains):
         for cell in np.floor((coordinates[nodes] - origin) / cell_size).astype(int):
@@ -227,20 +251,31 @@ def _to_oklab(colors: List[Tuple]) -> np.ndarray:
     """
     rgb = np.asarray(colors, dtype=float)[:, :3]
     linear_rgb = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
-    lms = linear_rgb @ np.array(
-        [
-            [0.4122214708, 0.5363325363, 0.0514459929],
-            [0.2119034982, 0.6806995451, 0.1073969566],
-            [0.0883024619, 0.2817188376, 0.6299787005],
-        ]
-    ).T
-    return np.cbrt(lms) @ np.array(
-        [
-            [0.2104542553, 0.7936177850, -0.0040720468],
-            [1.9779984951, -2.4285922050, 0.4505937099],
-            [0.0259040371, 0.7827717662, -0.8086757660],
-        ]
-    ).T
+    return np.cbrt(linear_rgb @ _SRGB_TO_LMS.T) @ _LMS_TO_OKLAB.T
+
+
+def _get_palette(colors: List[Tuple], random_seed: int) -> Tuple[List[Tuple], List[int]]:
+    """
+    Collapse sampled colors into unique palette entries in a seeded order.
+
+    Args:
+        colors (List[Tuple]): Sampled palette entries, including repetitions.
+        random_seed (int): Seed for local palette ordering.
+
+    Returns:
+        Tuple[List[Tuple], List[int]]: Unique colors and how many domains may use each one.
+    """
+    palette = []
+    capacities = []
+    for index in np.random.RandomState(random_seed).permutation(len(colors)):
+        color = tuple(colors[index])
+        if color in palette:
+            capacities[palette.index(color)] += 1
+        else:
+            palette.append(color)
+            capacities.append(1)
+
+    return palette, capacities
 
 
 def _arrange_domain_colors(
@@ -260,15 +295,7 @@ def _arrange_domain_colors(
     if len(colors) < 2:
         return list(colors)
 
-    palette = []
-    capacities = []
-    for index in np.random.RandomState(random_seed).permutation(len(colors)):
-        color = tuple(colors[index])
-        if color in palette:
-            capacities[palette.index(color)] += 1
-        else:
-            palette.append(color)
-            capacities.append(1)
+    palette, capacities = _get_palette(colors, random_seed)
     lab = _to_oklab(palette)
     distances = np.linalg.norm(lab[:, None] - lab[None, :], axis=2)
     assignments = [-1] * len(colors)
@@ -290,15 +317,44 @@ def _arrange_domain_colors(
         assignments[index] = entry
         uses[entry] += 1
 
-    _improve_domain_colors(assignments, neighbors, distances)
-    return [palette[entry] for entry in assignments]
+    return [palette[entry] for entry in _improve_domain_colors(assignments, neighbors, distances)]
+
+
+def _get_swap_gain(
+    first: int,
+    second: int,
+    assignments: List[int],
+    neighbors: List[Dict[int, int]],
+    costs: np.ndarray,
+) -> float:
+    """
+    Compute how much swapping two domains' colors would reduce the weighted neighbor cost.
+
+    Args:
+        first (int): Index of the first domain.
+        second (int): Index of the second domain.
+        assignments (List[int]): Palette indices for domains in insertion order.
+        neighbors (List[Dict[int, int]]): Neighbor indices and weights for each domain.
+        costs (np.ndarray): Pairwise cost between palette entries, higher for similar colors.
+
+    Returns:
+        float: Cost reduction from the swap; positive when the swap helps.
+    """
+    gain = 0.0
+    for index, other in ((first, second), (second, first)):
+        old, new = assignments[index], assignments[other]
+        for node, weight in neighbors[index].items():
+            if node != other:
+                gain += weight * (costs[old, assignments[node]] - costs[new, assignments[node]])
+
+    return gain
 
 
 def _improve_domain_colors(
     assignments: List[int], neighbors: List[Dict[int, int]], distances: np.ndarray
-) -> None:
+) -> List[int]:
     """
-    Reduce weighted neighbor cost by swapping palette assignments in place.
+    Reduce weighted neighbor cost by swapping palette assignments between domains.
 
     Args:
         assignments (List[int]): Palette indices for domains in insertion order.
@@ -306,30 +362,23 @@ def _improve_domain_colors(
         distances (np.ndarray): Pairwise OKLab distances between palette entries.
 
     Returns:
-        None: Assignments are updated in place.
+        List[int]: Improved palette indices for domains in insertion order.
     """
-    costs = 1.0 / (distances + 0.02)
-    for _ in range(20):
+    assignments = list(assignments)
+    costs = 1.0 / (distances + _DISTANCE_OFFSET)
+    for _ in range(_MAX_SWAP_PASSES):
         improved = False
         for first in range(len(assignments)):
             for second in range(first + 1, len(assignments)):
-                first_color, second_color = assignments[first], assignments[second]
-                if first_color == second_color:
+                if assignments[first] == assignments[second]:
                     continue
-                reduction = sum(
-                    weight * (costs[old, assignments[node]] - costs[new, assignments[node]])
-                    for index, other, old, new in (
-                        (first, second, first_color, second_color),
-                        (second, first, second_color, first_color),
-                    )
-                    for node, weight in neighbors[index].items()
-                    if node != other
-                )
-                if reduction > 1e-9:
-                    assignments[first], assignments[second] = second_color, first_color
+                if _get_swap_gain(first, second, assignments, neighbors, costs) > _MIN_SWAP_GAIN:
+                    assignments[first], assignments[second] = assignments[second], assignments[first]
                     improved = True
         if not improved:
             break
+
+    return assignments
 
 
 def _get_composite_node_colors(
