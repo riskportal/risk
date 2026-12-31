@@ -155,6 +155,9 @@ def _run_permutation_test(
         # silently respawns workers and leaves the run waiting forever. No Manager process is used:
         # on Windows, one that dies while starting leaves its parent waiting forever.
         with ProcessPoolExecutor(max_workers=max_workers, mp_context=get_context("spawn")) as pool:
+            # Send no data until a worker has started: before Python 3.11 on Windows, a large
+            # message to workers that all died is never delivered, and the pool waits on it forever
+            pool.submit(int).result()
             futures = {
                 pool.submit(
                     _permutation_process_batch,
