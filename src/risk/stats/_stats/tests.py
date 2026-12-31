@@ -29,21 +29,18 @@ def compute_binom_test(
     Raises:
         ValueError: If an invalid null_distribution value is provided.
     """
-    # Get the total number of nodes in the network
-    total_nodes = clusters.shape[1]
-
-    # Compute sums (remain sparse here)
-    cluster_sizes = clusters.sum(axis=1)  # Row sums
-    annotation_totals = annotation.sum(axis=0)  # Column sums
-    # Compute probabilities (convert to dense)
     if null_distribution == "network":
-        p_values = (annotation_totals / total_nodes).A.flatten()  # Dense 1D array
+        background_nodes = np.ones(clusters.shape[1], dtype=bool)
     elif null_distribution == "annotation":
-        p_values = (annotation_totals / annotation.sum()).A.flatten()  # Dense 1D array
+        background_nodes = annotation.sum(axis=1).A.flatten() > 0
     else:
         raise ValueError(
             "Invalid null_distribution value. Choose either 'network' or 'annotation'."
         )
+
+    # A cluster's size and a term's probability are both counted over the background nodes
+    cluster_sizes = clusters[:, background_nodes].sum(axis=1)  # Row sums
+    p_values = (annotation.sum(axis=0) / background_nodes.sum()).A.flatten()  # Dense 1D array
 
     # Observed counts (sparse matrix multiplication)
     annotated_counts = clusters @ annotation  # Sparse result
