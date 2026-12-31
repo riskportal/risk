@@ -4,7 +4,7 @@ risk/annotation/io
 """
 
 import json
-from typing import Any, Dict
+from typing import Any, Dict, Union
 
 import networkx as nx
 import pandas as pd
@@ -26,8 +26,8 @@ class AnnotationAPI:
         self,
         network: nx.Graph,
         filepath: str,
-        min_nodes_per_term: int = 1,
-        max_nodes_per_term: int = 10_000,
+        min_nodes_per_term: int = 2,
+        max_nodes_per_term: Union[int, None] = None,
     ) -> Dict[str, Any]:
         """
         Load annotation from a JSON file and return the standardized annotation mapping.
@@ -36,9 +36,9 @@ class AnnotationAPI:
             network (nx.Graph): Graph whose node labels define valid annotation members.
             filepath (str): Path to the JSON annotation file.
             min_nodes_per_term (int, optional): Minimum number of network nodes required for each
-                annotation term. Defaults to 1.
-            max_nodes_per_term (int, optional): Maximum number of network nodes allowed for each
-                annotation term. Defaults to 10_000.
+                annotation term. Defaults to 2.
+            max_nodes_per_term (int, None, optional): Maximum number of network nodes allowed for each
+                annotation term. Defaults to None (no limit).
 
         Returns:
             Dict[str, Any]: Mapping with `ordered_nodes`, `ordered_annotation`, and a sparse matrix.
@@ -70,8 +70,8 @@ class AnnotationAPI:
         nodes_colname: str = "nodes",
         sheet_name: str = "Sheet1",
         nodes_delimiter: str = ";",
-        min_nodes_per_term: int = 1,
-        max_nodes_per_term: int = 10_000,
+        min_nodes_per_term: int = 2,
+        max_nodes_per_term: Union[int, None] = None,
     ) -> Dict[str, Any]:
         """
         Load annotation from an Excel file and return the standardized annotation mapping.
@@ -84,9 +84,9 @@ class AnnotationAPI:
             sheet_name (str, optional): The name of the Excel sheet to load (default is 'Sheet1').
             nodes_delimiter (str, optional): Delimiter used to separate multiple nodes within the nodes column (default is ';').
             min_nodes_per_term (int, optional): The minimum number of network nodes required for each annotation
-                term to be included. Defaults to 1.
-            max_nodes_per_term (int, optional): The maximum number of network nodes allowed for each annotation
-                term to be included. Defaults to 10_000.
+                term to be included. Defaults to 2.
+            max_nodes_per_term (int, None, optional): The maximum number of network nodes allowed for each annotation
+                term to be included. Defaults to None (no limit).
 
         Returns:
             Dict[str, Any]: A dictionary with keys 'ordered_nodes', 'ordered_annotation', and 'matrix'.
@@ -101,11 +101,9 @@ class AnnotationAPI:
         )
         self._log_loading_annotation(filetype, filepath=filepath)
 
-        annotation = pd.read_excel(filepath, sheet_name=sheet_name)
+        annotation = pd.read_excel(filepath, sheet_name=sheet_name, dtype={nodes_colname: str})
         # Normalise delimited node strings (e.g. "gene1;gene2") before matrix construction.
-        annotation[nodes_colname] = annotation[nodes_colname].apply(
-            lambda x: x.split(nodes_delimiter)
-        )
+        annotation[nodes_colname] = self._split_members(annotation[nodes_colname], nodes_delimiter)
         annotation_input = annotation.set_index(label_colname)[nodes_colname].to_dict()
 
         return load_annotation(network, annotation_input, min_nodes_per_term, max_nodes_per_term)
@@ -117,8 +115,8 @@ class AnnotationAPI:
         label_colname: str = "label",
         nodes_colname: str = "nodes",
         nodes_delimiter: str = ";",
-        min_nodes_per_term: int = 1,
-        max_nodes_per_term: int = 10_000,
+        min_nodes_per_term: int = 2,
+        max_nodes_per_term: Union[int, None] = None,
     ) -> Dict[str, Any]:
         """
         Load annotation from a CSV file and return the standardized annotation mapping.
@@ -130,9 +128,9 @@ class AnnotationAPI:
             nodes_colname (str): Name of the column containing the nodes associated with each label.
             nodes_delimiter (str, optional): Delimiter used to separate multiple nodes within the nodes column (default is ';').
             min_nodes_per_term (int, optional): The minimum number of network nodes required for each annotation
-                term to be included. Defaults to 1.
-            max_nodes_per_term (int, optional): The maximum number of network nodes allowed for each annotation
-                term to be included. Defaults to 10_000.
+                term to be included. Defaults to 2.
+            max_nodes_per_term (int, None, optional): The maximum number of network nodes allowed for each annotation
+                term to be included. Defaults to None (no limit).
 
         Returns:
             Dict[str, Any]: A dictionary with keys 'ordered_nodes', 'ordered_annotation', and 'matrix'.
@@ -160,8 +158,8 @@ class AnnotationAPI:
         label_colname: str = "label",
         nodes_colname: str = "nodes",
         nodes_delimiter: str = ";",
-        min_nodes_per_term: int = 1,
-        max_nodes_per_term: int = 10_000,
+        min_nodes_per_term: int = 2,
+        max_nodes_per_term: Union[int, None] = None,
     ) -> Dict[str, Any]:
         """
         Load annotation from a TSV file and return the standardized annotation mapping.
@@ -173,9 +171,9 @@ class AnnotationAPI:
             nodes_colname (str): Name of the column containing the nodes associated with each label.
             nodes_delimiter (str, optional): Delimiter used to separate multiple nodes within the nodes column (default is ';').
             min_nodes_per_term (int, optional): The minimum number of network nodes required for each annotation
-                term to be included. Defaults to 1.
-            max_nodes_per_term (int, optional): The maximum number of network nodes allowed for each annotation
-                term to be included. Defaults to 10_000.
+                term to be included. Defaults to 2.
+            max_nodes_per_term (int, None, optional): The maximum number of network nodes allowed for each annotation
+                term to be included. Defaults to None (no limit).
 
         Returns:
             Dict[str, Any]: A dictionary with keys 'ordered_nodes', 'ordered_annotation', and 'matrix'.
@@ -200,8 +198,8 @@ class AnnotationAPI:
         self,
         network: nx.Graph,
         content: Dict[str, Any],
-        min_nodes_per_term: int = 1,
-        max_nodes_per_term: int = 10_000,
+        min_nodes_per_term: int = 2,
+        max_nodes_per_term: Union[int, None] = None,
     ) -> Dict[str, Any]:
         """
         Load annotation from an in-memory dictionary and return the standardized annotation mapping.
@@ -210,9 +208,9 @@ class AnnotationAPI:
             network (NetworkX graph): The network to which the annotation is related.
             content (Dict[str, Any]): The annotation dictionary to load.
             min_nodes_per_term (int, optional): The minimum number of network nodes required for each annotation
-                term to be included. Defaults to 1.
-            max_nodes_per_term (int, optional): The maximum number of network nodes allowed for each annotation
-                term to be included. Defaults to 10_000.
+                term to be included. Defaults to 2.
+            max_nodes_per_term (int, None, optional): The maximum number of network nodes allowed for each annotation
+                term to be included. Defaults to None (no limit).
 
         Returns:
             Dict[str, Any]: A dictionary with keys 'ordered_nodes', 'ordered_annotation', and 'matrix'.
@@ -258,13 +256,26 @@ class AnnotationAPI:
         Returns:
             Dict[str, Any]: A dictionary where each label is paired with its respective list of nodes.
         """
-        annotation = pd.read_csv(filepath, delimiter=delimiter)
+        annotation = pd.read_csv(filepath, delimiter=delimiter, dtype={nodes_colname: str})
         # Split multi-valued cells into lists so sparse matrix conversion sees iterable members.
-        annotation[nodes_colname] = annotation[nodes_colname].apply(
-            lambda x: x.split(nodes_delimiter)
-        )
+        annotation[nodes_colname] = self._split_members(annotation[nodes_colname], nodes_delimiter)
         label_node_dict = annotation.set_index(label_colname)[nodes_colname].to_dict()
         return label_node_dict
+
+    def _split_members(self, cells: pd.Series, delimiter: str) -> pd.Series:
+        """
+        Split each cell into its member labels, ignoring surrounding spaces and empty entries.
+
+        Args:
+            cells (pd.Series): Delimited member strings, one cell per term.
+            delimiter (str): Delimiter between members.
+
+        Returns:
+            pd.Series: A list of member labels per term, empty for an empty cell.
+        """
+        return cells.fillna("").apply(
+            lambda cell: [member.strip() for member in cell.split(delimiter) if member.strip()]
+        )
 
     def _log_loading_annotation(self, filetype: str, filepath: str = "") -> None:
         """

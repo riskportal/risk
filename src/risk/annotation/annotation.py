@@ -6,7 +6,7 @@ risk/annotation/annotation
 import re
 from collections import Counter
 from itertools import compress
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List, Union
 
 import networkx as nx
 import numpy as np
@@ -16,6 +16,10 @@ from scipy.sparse import coo_matrix
 
 from ..log import logger
 from ._nltk_setup import setup_nltk_resources
+
+
+# Default maximum number of words in a domain's description
+DEFAULT_MAX_LABEL_WORDS = 6
 
 
 def initialize_nltk():
@@ -38,8 +42,8 @@ initialize_nltk()
 def load_annotation(
     network: nx.Graph,
     annotation_input: Dict[str, Any],
-    min_nodes_per_term: int = 1,
-    max_nodes_per_term: int = 10_000,
+    min_nodes_per_term: int = 2,
+    max_nodes_per_term: Union[int, None] = None,
 ) -> Dict[str, Any]:
     """
     Convert annotation input to a sparse matrix and reindex based on the network's node labels.
@@ -48,9 +52,9 @@ def load_annotation(
         network (nx.Graph): The network graph.
         annotation_input (Dict[str, Any]): An annotation dictionary.
         min_nodes_per_term (int, optional): The minimum number of network nodes required for each annotation
-            term to be included. Defaults to 1.
-        max_nodes_per_term (int, optional): The maximum number of network nodes allowed for each annotation
-            term. Defaults to 10_000.
+            term to be included. Defaults to 2.
+        max_nodes_per_term (int, None, optional): The maximum number of network nodes allowed for each annotation
+            term. Defaults to None (no limit).
 
     Returns:
         Dict[str, Any]: A dictionary containing ordered nodes, ordered annotations, and the sparse binary annotations
@@ -78,27 +82,24 @@ def load_annotation(
     num_nodes = len(node_to_idx)
     num_annotation = len(annotation_to_idx)
     # Convert to a sparse matrix and set the data type to uint8 for binary representation
-    annotation_pivot = (
-        coo_matrix((data, (row, col)), shape=(num_nodes, num_annotation)).tocsr().astype(np.uint8)
-    )
+    annotation_pivot = coo_matrix((data, (row, col)), shape=(num_nodes, num_annotation)).tocsr()
+    # A node listed twice in a term is still one member
+    annotation_pivot.data[:] = 1
+    annotation_pivot = annotation_pivot.astype(np.uint8)
     # Step 3: Filter out annotations with too few or too many nodes
-    valid_annotation = np.array(
-        [
-            annotation_pivot[:, i].sum() >= min_nodes_per_term
-            and annotation_pivot[:, i].sum() <= max_nodes_per_term
-            for i in range(num_annotation)
-        ]
-    )
+    term_sizes = np.asarray(annotation_pivot.sum(axis=0)).ravel()
+    valid_annotation = term_sizes >= min_nodes_per_term
+    if max_nodes_per_term is not None:
+        valid_annotation &= term_sizes <= max_nodes_per_term
     annotation_pivot = annotation_pivot[:, valid_annotation]
-    # Step 4: Raise errors for empty matrices
+    # Step 4: Raise an error when no term is left
     if annotation_pivot.nnz == 0:
-        raise ValueError("No terms found in the annotation file for the nodes in the network.")
-
-    num_remaining_annotation = annotation_pivot.shape[1]
-    if num_remaining_annotation == 0:
         raise ValueError(
-            f"No annotation terms found with at least {min_nodes_per_term} nodes and at most {max_nodes_per_term} nodes."
+            "No terms found in the annotation file for the nodes in the network. "
+            f"Check that node labels match and that terms have at least {min_nodes_per_term} nodes"
+            + ("." if max_nodes_per_term is None else f" and at most {max_nodes_per_term}.")
         )
+    num_remaining_annotation = annotation_pivot.shape[1]
 
     # Step 5: Extract ordered nodes and annotations
     ordered_nodes = tuple(node_label_order)
@@ -219,17 +220,148 @@ def define_top_annotation(
     return annotation_significance_matrix
 
 
-def get_weighted_description(words_column: pd.Series, scores_column: pd.Series) -> str:
+def get_weighted_description(
+    words_column: pd.Series,
+    scores_column: pd.Series,
+    word_rarity: Union[Dict[str, float], None] = None,
+    max_words: Union[int, None] = DEFAULT_MAX_LABEL_WORDS,
+) -> str:
     """
     Generate a weighted description from words and their corresponding scores,
-    using improved weighting logic with normalization, lemmatization, and aggregation.
+    using normalization, lemmatization, and aggregation.
+
+    Args:
+        words_column (pd.Series): A pandas Series containing strings (phrases) to process.
+        scores_column (pd.Series): A pandas Series containing significance scores to weigh the terms.
+        word_rarity (Dict[str, float], optional): Rarity of each word across the annotation terms,
+            from `get_word_rarity`. When provided, words shared by many terms weigh less than words
+            specific to a few. Defaults to None (words are not weighed by rarity).
+        max_words (int, optional): Maximum number of words in the description, keeping the heaviest.
+            Use None for no limit. Defaults to 6.
+
+    Returns:
+        str: A coherent description formed from the most frequent and significant words.
+    """
+    weighted_counts = _get_weighted_counts(words_column, scores_column)
+    # Describe the phrases by their specific words, if any word is specific
+    if word_rarity:
+        specific_description = _get_specific_description(
+            words_column, scores_column, weighted_counts, word_rarity, max_words
+        )
+        if specific_description:
+            return specific_description
+
+    return _generate_coherent_description(weighted_counts, max_words)
+
+
+def get_word_rarity(terms: List[str], min_terms: int = 30) -> Dict[str, float]:
+    """
+    Score how rare each word is across an annotation's terms, so that words shared by many terms
+    (e.g., "regulation") weigh less than words specific to a few.
+
+    Args:
+        terms (List[str]): The annotation terms, after the node-count filters.
+        min_terms (int, optional): Minimum number of terms needed for rarity to be meaningful.
+            Defaults to 30.
+
+    Returns:
+        Dict[str, float]: A dictionary mapping each word to its rarity, ln(terms / (1 + terms with
+            the word)) squared, floored at zero. Empty if there are fewer than `min_terms` terms.
+    """
+    num_terms = len(terms)
+    if num_terms < min_terms:
+        return {}
+
+    # Count the terms that contain each word
+    term_counts = Counter(word for term in terms for word in set(_tokenize_term(term)))
+    return {
+        word: max(0.0, float(np.log(num_terms / (1 + term_count)))) ** 2
+        for word, term_count in term_counts.items()
+    }
+
+
+def _get_specific_description(
+    words_column: pd.Series,
+    scores_column: pd.Series,
+    weighted_counts: Dict[str, int],
+    word_rarity: Dict[str, float],
+    max_words: Union[int, None],
+) -> str:
+    """
+    Generate a description from the words that are specific to the given phrases, ordered as they
+    occur in the phrase that contains the most of them.
+
+    Args:
+        words_column (pd.Series): A pandas Series containing strings (phrases) to process.
+        scores_column (pd.Series): A pandas Series containing significance scores to weigh the terms.
+        weighted_counts (Dict[str, int]): The aggregated weight of each token across the phrases.
+        word_rarity (Dict[str, float]): Rarity of each word, from `get_word_rarity`.
+        max_words (int, None): Maximum number of words to keep, or None for no limit.
+
+    Returns:
+        str: The most specific words, or an empty string if no word is specific.
+    """
+    # Weigh each word by its rarity, dropping words that are shared by most terms
+    rarity_counts = {
+        word: count * word_rarity.get(word, 0.0) for word, count in weighted_counts.items()
+    }
+    specific_counts = {word: count for word, count in rarity_counts.items() if count > 0}
+    if not specific_counts:
+        return ""
+
+    # Keep the heaviest words
+    specific_words = _heaviest_words(specific_counts, max_words)
+    # Find the phrase with the most of them, preferring the higher score, then the earlier phrase
+    phrase_tokens = [_tokenize_term(phrase) for phrase in words_column]
+    scores = scores_column.fillna(float("-inf")).tolist()
+    best_index = max(
+        range(len(phrase_tokens)),
+        key=lambda i: (len(set(specific_words) & set(phrase_tokens[i])), scores[i], -i),
+    )
+    # Write the words as they occur in that phrase, then the rest by weight
+    ordered_words = [
+        word for word in dict.fromkeys(phrase_tokens[best_index]) if word in specific_words
+    ]
+    ordered_words += [word for word in specific_words if word not in ordered_words]
+
+    return " ".join(ordered_words)
+
+
+def _tokenize_term(term: str) -> List[str]:
+    """
+    Split an annotation term into its cleaned, lemmatized tokens, without stopwords.
+
+    Args:
+        term (str): The annotation term to tokenize.
+
+    Returns:
+        List[str]: The tokens in the order they occur in the term.
+    """
+    tokens = []
+    for token in word_tokenize(str(term)):
+        # Clean token: remove extraneous punctuation (but preserve intra-word hyphens)
+        token_clean = re.sub(r"[^\w\-]", "", token).strip()
+        if not token_clean:
+            continue
+        # Skip stopwords, matching case-insensitively so capitalized terms are filtered too
+        if token_clean.lower() in STOP_WORDS:
+            continue
+        # Lemmatize the token to merge similar forms
+        tokens.append(LEMMATIZER.lemmatize(token_clean))
+
+    return tokens
+
+
+def _get_weighted_counts(words_column: pd.Series, scores_column: pd.Series) -> Dict[str, int]:
+    """
+    Accumulate the significance-weighted count of each token across the phrases.
 
     Args:
         words_column (pd.Series): A pandas Series containing strings (phrases) to process.
         scores_column (pd.Series): A pandas Series containing significance scores to weigh the terms.
 
     Returns:
-        str: A coherent description formed from the most frequent and significant words.
+        Dict[str, int]: A dictionary mapping each token to its aggregated weight.
     """
     # Normalize significance scores to [0,1]. If all scores are identical, use 1.
     if scores_column.max() == scores_column.min():
@@ -242,20 +374,9 @@ def get_weighted_description(words_column: pd.Series, scores_column: pd.Series) 
     # Accumulate weighted counts for each token (after cleaning and lemmatization)
     weighted_counts = {}
     for phrase, score in zip(words_column, normalized_scores):
-        # Tokenize the phrase
-        tokens = word_tokenize(str(phrase))
         # Determine the weight (scale factor; here multiplying normalized score by 10)
         weight = max(1, int((0 if pd.isna(score) else score) * 10))
-        for token in tokens:
-            # Clean token: lowercase and remove extraneous punctuation (but preserve intra-word hyphens)
-            token_clean = re.sub(r"[^\w\-]", "", token).strip()
-            if not token_clean:
-                continue
-            # Skip stopwords
-            if token_clean in STOP_WORDS:
-                continue
-            # Lemmatize the token to merge similar forms
-            token_norm = LEMMATIZER.lemmatize(token_clean)
+        for token_norm in _tokenize_term(phrase):
             # Apply weighting boost for biologically structured number-word hybrids
             if re.match(r"^\d+[\-\w]+", token_norm):
                 actual_weight = int(weight * 1.5)
@@ -263,105 +384,34 @@ def get_weighted_description(words_column: pd.Series, scores_column: pd.Series) 
                 actual_weight = weight
             weighted_counts[token_norm] = weighted_counts.get(token_norm, 0) + actual_weight
 
-    # Reconstruct a weighted token list by repeating each token by its aggregated count.
-    weighted_words = []
-    for token, count in weighted_counts.items():
-        weighted_words.extend([token] * count)
-
-    # Combine tokens that match number-word patterns (e.g. "4-alpha"), but do not remove numeric tokens.
-    # All tokens are included in the final list.
-    combined_tokens = []
-    for token in weighted_words:
-        combined_tokens.append(token)
-
-    # Simplify the token list to remove near-duplicates based on the Jaccard index.
-    simplified_words = _simplify_word_list(combined_tokens)
-    # Generate a coherent description from the simplified words.
-    description = _generate_coherent_description(simplified_words)
-
-    return description
+    return weighted_counts
 
 
-def _simplify_word_list(words: List[str], threshold: float = 0.80) -> List[str]:
+def _heaviest_words(word_counts: Dict[str, float], max_words: Union[int, None]) -> List[str]:
     """
-    Filter out words that are too similar based on the Jaccard index,
-    keeping the word with the higher aggregated count.
+    List the words by descending weight; words of equal weight keep their order of occurrence.
 
     Args:
-        words (List[str]): The list of tokens to be filtered.
-        threshold (float, optional): The similarity threshold for the Jaccard index. Defaults to 0.80.
+        word_counts (Dict[str, float]): The aggregated weight of each word.
+        max_words (int, None): Maximum number of words to keep, or None for no limit.
 
     Returns:
-        List[str]: A list of filtered words, where similar words are reduced to the most frequent one.
+        List[str]: The heaviest words.
     """
-    # Count the occurrences (which reflect the weighted importance)
-    word_counts = Counter(words)
-    filtered_words = []
-    used_words = set()
-
-    # Iterate through words sorted by descending weighted frequency
-    for word in sorted(word_counts, key=lambda w: word_counts[w], reverse=True):
-        if word in used_words:
-            continue
-
-        word_set = set(word)
-        # Find similar words (including the current word) based on the Jaccard index
-        similar_words = [
-            other_word
-            for other_word in word_counts
-            if _calculate_jaccard_index(word_set, set(other_word)) >= threshold
-        ]
-        # Choose the word with the highest weighted count among the similar group
-        similar_words.sort(key=lambda w: word_counts[w], reverse=True)
-        best_word = similar_words[0]
-        filtered_words.append(best_word)
-        used_words.update(similar_words)
-
-    # Preserve the original order (by frequency) from the filtered set
-    final_words = [word for word in words if word in filtered_words]
-
-    return final_words
+    return sorted(word_counts, key=lambda word: word_counts[word], reverse=True)[:max_words]
 
 
-def _calculate_jaccard_index(set1: Set[Any], set2: Set[Any]) -> float:
+def _generate_coherent_description(
+    word_counts: Dict[str, float], max_words: Union[int, None]
+) -> str:
     """
-    Calculate the Jaccard index between two sets.
+    Join the heaviest words into a description.
 
     Args:
-        set1 (Set[Any]): The first set.
-        set2 (Set[Any]): The second set.
+        word_counts (Dict[str, float]): The aggregated weight of each word.
+        max_words (int, None): Maximum number of words to keep, or None for no limit.
 
     Returns:
-        float: The Jaccard index (intersection over union). Returns 0 if the union is empty.
+        str: The space-separated words by descending weight, or "N/A" if there are none.
     """
-    intersection = len(set1.intersection(set2))
-    union = len(set1.union(set2))
-    return intersection / union if union else 0
-
-
-def _generate_coherent_description(words: List[str]) -> str:
-    """
-    Generate a coherent description from a list of words. If there is only one unique entry,
-    return it directly; otherwise, order the words by frequency and join them into a single
-    string.
-
-    Args:
-        words (List[str]): A list of tokens.
-
-    Returns:
-        str: A coherent, space-separated description.
-    """
-    if not words:
-        return "N/A"
-
-    # If there is only one unique word, return it directly
-    unique_words = set(words)
-    if len(unique_words) == 1:
-        return list(unique_words)[0]
-
-    # Count weighted occurrences and sort in descending order.
-    word_counts = Counter(words)
-    most_common_words = [word for word, _ in word_counts.most_common()]
-    description = " ".join(most_common_words)
-
-    return description
+    return " ".join(_heaviest_words(word_counts, max_words)) or "N/A"

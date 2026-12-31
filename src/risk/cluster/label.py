@@ -186,6 +186,8 @@ def trim_domains(
     top_annotation: pd.DataFrame,
     min_cluster_size: int = 5,
     max_cluster_size: int = 1000,
+    word_rarity: Union[Dict[str, float], None] = None,
+    max_label_words: Union[int, None] = 6,
 ) -> Tuple[pd.DataFrame, pd.DataFrame]:
     """
     Trim domains that do not meet size criteria and find outliers.
@@ -195,6 +197,11 @@ def trim_domains(
         top_annotation (pd.DataFrame): DataFrame of top annotations data for the network nodes.
         min_cluster_size (int, optional): Minimum size of a cluster to be retained. Defaults to 5.
         max_cluster_size (int, optional): Maximum size of a cluster to be retained. Defaults to 1000.
+        word_rarity (Dict[str, float], optional): Rarity of each word across the annotation terms, used
+            to weigh the words of a domain's description. Defaults to None (words are not weighed by
+            rarity).
+        max_label_words (int, optional): Maximum number of words in a domain's description. Use None
+            for no limit. Defaults to 6.
 
     Returns:
         Tuple[pd.DataFrame, pd.DataFrame]:
@@ -234,7 +241,7 @@ def trim_domains(
     )
     domain_labels["combined_terms"] = domain_labels.apply(
         lambda row: get_weighted_description(
-            pd.Series(row["full_terms"]), pd.Series(row["significance_scores"])
+            pd.Series(row["full_terms"]), pd.Series(row["significance_scores"]), word_rarity, max_label_words
         ),
         axis=1,
     )

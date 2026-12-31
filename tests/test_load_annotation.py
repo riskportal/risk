@@ -5,8 +5,11 @@ tests/test_load_annotation
 
 import json
 
+import pandas as pd
 import pytest
 from scipy.sparse import csr_matrix, vstack
+
+from risk.annotation import get_weighted_description, get_word_rarity
 
 
 def test_missing_annotation_file(risk_obj, dummy_network):
@@ -344,3 +347,199 @@ def test_min_max_nodes_per_term(risk_obj, cytoscape_network, data_path):
         gene_count = len(raw_dict[term])
         assert gene_count >= min_nodes, f"Term {term} has too few genes: {gene_count}"
         assert gene_count <= max_nodes, f"Term {term} has too many genes: {gene_count}"
+
+
+def test_get_weighted_description_skips_stopwords_but_keeps_other_words():
+    """
+    Test that stopwords are matched case-insensitively and nothing else is dropped, while the
+    casing of the remaining words is kept.
+    """
+    description = get_weighted_description(
+        pd.Series(["Into RNA metabolic process", "Involved in RNA splicing via spliceosome"]),
+        pd.Series([1.0, 1.0]),
+        max_words=None,
+    )
+
+    assert set(description.split()) == {
+        "RNA",
+        "metabolic",
+        "process",
+        "Involved",
+        "splicing",
+        "via",
+        "spliceosome",
+    }
+
+
+def test_get_weighted_description_lists_each_word_once_without_merging_lookalikes():
+    """
+    Test that words with the same letters stay apart and no word is listed twice.
+    """
+    description = get_weighted_description(
+        pd.Series(["tea eat ate", "tea eat"]), pd.Series([1.0, 2.0])
+    )
+
+    assert sorted(description.split()) == ["ate", "eat", "tea"]
+
+
+def test_get_weighted_description_limits_words_by_weight_and_none_removes_the_limit():
+    """
+    Test that max_words keeps the heaviest words, and None keeps every word.
+    """
+    phrases = pd.Series(["alpha beta gamma delta epsilon zeta eta theta"] * 2 + ["alpha beta"])
+    scores = pd.Series([1.0, 1.0, 1.0])
+
+    assert get_weighted_description(phrases, scores).split() == [
+        "alpha",
+        "beta",
+        "gamma",
+        "delta",
+        "epsilon",
+        "zeta",
+    ]
+    assert get_weighted_description(phrases, scores, max_words=2) == "alpha beta"
+    assert len(get_weighted_description(phrases, scores, max_words=None).split()) == 8
+
+
+def _synthetic_terms():
+    """
+    Build a 60-term library where most terms start with the shared words "regulation of".
+
+    Returns:
+        list: The synthetic annotation terms.
+    """
+    fillers = [f"regulation of filler{i}" for i in range(54)]
+    return fillers + [
+        "regulation of ribosome biogenesis assembly",
+        "regulation of peroxisome organization",
+        "regulation of telomere maintenance",
+        "regulation of kinetochore assembly",
+        "regulation of autophagy initiation",
+        "regulation of glycolysis",
+    ]
+
+
+def test_get_weighted_description_without_rarity_weighs_words_by_frequency():
+    """
+    Test that, without word rarity, the description is the weighted summary of all the words.
+    """
+    description = get_weighted_description(
+        pd.Series(
+            [
+                "Into RNA metabolic process",
+                "RNA splicing via spliceosome",
+                "regulation of RNA splicing",
+            ]
+        ),
+        pd.Series([1.0, 3.0, 2.0]),
+    )
+
+    assert description == "RNA splicing via spliceosome regulation metabolic"
+
+
+def test_get_weighted_description_ranks_shared_words_behind_specific_ones():
+    """
+    Test that, with word rarity, a word shared by most terms is dropped while the specific words
+    are kept.
+    """
+    phrases = pd.Series(
+        [
+            "regulation of ribosome biogenesis",
+            "regulation of telomere maintenance",
+            "regulation of peroxisome organization",
+            "regulation of kinetochore assembly",
+        ]
+    )
+    scores = pd.Series([1.0, 2.0, 3.0, 4.0])
+    word_rarity = get_word_rarity(_synthetic_terms())
+
+    unweighted = get_weighted_description(phrases, scores)
+    weighted = get_weighted_description(phrases, scores, word_rarity)
+
+    assert unweighted.split()[0] == "regulation"
+    assert "regulation" not in weighted.split()
+    assert len(weighted.split()) == 6
+
+
+def test_get_weighted_description_orders_words_by_the_best_term():
+    """
+    Test that, with word rarity, words are written in the order of the phrase that contains the
+    most of them.
+    """
+    phrases = pd.Series(
+        ["regulation of peroxisome organization", "regulation of ribosome biogenesis assembly"]
+    )
+    scores = pd.Series([5.0, 1.0])
+    word_rarity = get_word_rarity(_synthetic_terms())
+
+    description = get_weighted_description(phrases, scores, word_rarity)
+
+    assert description == "ribosome biogenesis assembly peroxisome organization"
+
+
+def test_get_weighted_description_ignores_rarity_for_a_small_library():
+    """
+    Test that a library with fewer than 30 terms has no rarity and keeps the unweighted description.
+    """
+    phrases = pd.Series(
+        ["regulation of peroxisome organization", "regulation of ribosome assembly"]
+    )
+    scores = pd.Series([5.0, 1.0])
+    word_rarity = get_word_rarity(_synthetic_terms()[:10])
+
+    assert word_rarity == {}
+    assert get_weighted_description(phrases, scores, word_rarity) == get_weighted_description(
+        phrases, scores
+    )
+
+
+def test_load_annotation_dict_default_term_sizes(risk_obj, dummy_network):
+    """
+    Test that by default a term needs two network nodes and has no upper size limit.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network the annotation is matched to.
+    """
+    labels = [data["label"] for _, data in dummy_network.nodes(data=True)]
+    content = {"single": labels[:1], "pair": labels[:2], "all": labels}
+
+    annotation = risk_obj.load_annotation_dict(network=dummy_network, content=content)
+
+    assert annotation["ordered_annotation"] == ("pair", "all")
+
+
+def test_load_annotation_dict_counts_a_repeated_member_once(risk_obj, dummy_network):
+    """
+    Test that a node listed twice in a term counts as one member.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network the annotation is matched to.
+    """
+    first, second = [data["label"] for _, data in dummy_network.nodes(data=True)][:2]
+    content = {"repeated": [first, first], "pair": [first, second, second]}
+
+    annotation = risk_obj.load_annotation_dict(network=dummy_network, content=content)
+
+    assert annotation["ordered_annotation"] == ("pair",)
+    assert annotation["matrix"].max() == 1
+
+
+def test_load_annotation_csv_ignores_spaces_and_empty_cells(risk_obj, dummy_network, tmp_path):
+    """
+    Test that spaces around members are ignored and a term with an empty cell is skipped.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network the annotation is matched to.
+        tmp_path: Temporary directory for the annotation file.
+    """
+    first, second = [data["label"] for _, data in dummy_network.nodes(data=True)][:2]
+    filepath = tmp_path / "annotation.csv"
+    filepath.write_text(f"label,nodes\nspaced, {first} ; {second};\nempty,\n")
+
+    annotation = risk_obj.load_annotation_csv(network=dummy_network, filepath=str(filepath))
+
+    assert annotation["ordered_annotation"] == ("spaced",)
+    assert annotation["matrix"].sum() == 2

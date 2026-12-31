@@ -165,6 +165,7 @@ class Params:
                 "clusters": self.clusters,
                 "network": self.network,
                 "plotter": self.plotter,
+                "stats": self.stats,
             }
         )
 

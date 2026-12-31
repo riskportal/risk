@@ -58,7 +58,7 @@ def get_annotated_domain_colors(
         random_seed=random_seed,
     )
     annotated_colors = []
-    for _, node_ids in graph.domain_id_to_node_ids_map.items():
+    for _, node_ids in graph.domain_id_to_displayed_node_ids_map.items():
         # Choose the brightest color based on RGB sum; for a single-node domain this
         # is simply that node's own color
         domain_colors = np.array([node_colors[node] for node in node_ids])
@@ -118,7 +118,7 @@ def get_domain_colors(
     # Transform colors to ensure proper alpha values and intensity
     transformed_colors = _transform_colors(
         node_colors,
-        graph.node_significance_sums,
+        graph.displayed_node_significance_sums,
         min_scale=min_scale,
         max_scale=max_scale,
         scale_factor=scale_factor,
@@ -147,16 +147,22 @@ def _get_domain_ids_to_colors(
     Returns:
         Dict[int, Any]: A dictionary mapping domain keys to their corresponding RGBA colors.
     """
-    # Get colors for each domain based on node positions
+    # Sample colors for each domain
     domain_colors = _get_colors(
-        graph.domain_id_to_node_ids_map,
+        graph.domain_id_to_displayed_node_ids_map,
         cmap=cmap,
         color=color,
         random_seed=random_seed,
     )
+    if color is None:
+        domain_colors = _arrange_domain_colors(
+            domain_colors, _get_domain_neighbors(graph), random_seed
+        )
     # Assign colors to domains either based on the generated colormap or the user-specified colors
     domain_ids_to_colors = {}
-    for domain_id, domain_color in zip(graph.domain_id_to_node_ids_map.keys(), domain_colors):
+    for domain_id, domain_color in zip(
+        graph.domain_id_to_displayed_node_ids_map.keys(), domain_colors
+    ):
         if ids_to_colors and domain_id in ids_to_colors:
             # Convert user-specified colors to RGBA format
             user_rgba = to_rgba(ids_to_colors[domain_id])
@@ -165,6 +171,214 @@ def _get_domain_ids_to_colors(
             domain_ids_to_colors[domain_id] = domain_color
 
     return domain_ids_to_colors
+
+
+# Number of grid cells across the longest layout span, used to decide which domains are neighbors
+_NEIGHBOR_GRID_CELLS = 50
+# Maximum passes of pairwise color swaps and the smallest cost reduction that justifies a swap
+_MAX_SWAP_PASSES = 20
+_MIN_SWAP_GAIN = 1e-9
+# Offset that keeps the swap cost finite when two palette colors are identical
+_DISTANCE_OFFSET = 0.02
+# Linear sRGB to LMS and cube-root LMS to OKLab transforms
+_SRGB_TO_LMS = np.array(
+    [
+        [0.4122214708, 0.5363325363, 0.0514459929],
+        [0.2119034982, 0.6806995451, 0.1073969566],
+        [0.0883024619, 0.2817188376, 0.6299787005],
+    ]
+)
+_LMS_TO_OKLAB = np.array(
+    [
+        [0.2104542553, 0.7936177850, -0.0040720468],
+        [1.9779984951, -2.4285922050, 0.4505937099],
+        [0.0259040371, 0.7827717662, -0.8086757660],
+    ]
+)
+
+
+def _get_domain_neighbors(graph: Graph) -> List[Dict[int, int]]:
+    """
+    Count spatial cell encounters between displayed domains in insertion order.
+
+    Args:
+        graph (Graph): The network data and displayed domain nodes.
+
+    Returns:
+        List[Dict[int, int]]: Neighbor indices and cell-pair weights for each domain.
+    """
+    domains = list(graph.domain_id_to_displayed_node_ids_map.values())
+    neighbors = [{} for _ in domains]
+    node_ids = [node for nodes in domains for node in nodes]
+    if not node_ids:
+        return neighbors
+
+    coordinates = np.asarray(graph.node_coordinates)[:, :2]
+    origin = coordinates[node_ids].min(axis=0)
+    cell_size = float(np.ptp(coordinates[node_ids], axis=0).max()) / _NEIGHBOR_GRID_CELLS or 1.0
+    cells = {}
+    for index, nodes in enumerate(domains):
+        for cell in np.floor((coordinates[nodes] - origin) / cell_size).astype(int):
+            cells.setdefault(tuple(cell), set()).add(index)
+
+    for cell, indices in cells.items():
+        for dx in range(-1, 2):
+            for dy in range(-1, 2):
+                other_cell = (cell[0] + dx, cell[1] + dy)
+                if other_cell < cell:
+                    continue
+                pairs = {
+                    (min(first, second), max(first, second))
+                    for first in indices
+                    for second in cells.get(other_cell, ())
+                    if first != second
+                }
+                for first, second in sorted(pairs):
+                    neighbors[first][second] = neighbors[first].get(second, 0) + 1
+                    neighbors[second][first] = neighbors[second].get(first, 0) + 1
+    return neighbors
+
+
+def _to_oklab(colors: List[Tuple]) -> np.ndarray:
+    """
+    Convert sRGB colors to OKLab, ignoring alpha.
+
+    Args:
+        colors (List[Tuple]): RGB or RGBA colors with channels in [0, 1].
+
+    Returns:
+        np.ndarray: Perceptual lightness and opponent color coordinates.
+    """
+    rgb = np.asarray(colors, dtype=float)[:, :3]
+    linear_rgb = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+    return np.cbrt(linear_rgb @ _SRGB_TO_LMS.T) @ _LMS_TO_OKLAB.T
+
+
+def _get_palette(colors: List[Tuple], random_seed: int) -> Tuple[List[Tuple], List[int]]:
+    """
+    Collapse sampled colors into unique palette entries in a seeded order.
+
+    Args:
+        colors (List[Tuple]): Sampled palette entries, including repetitions.
+        random_seed (int): Seed for local palette ordering.
+
+    Returns:
+        Tuple[List[Tuple], List[int]]: Unique colors and how many domains may use each one.
+    """
+    palette = []
+    capacities = []
+    for index in np.random.RandomState(random_seed).permutation(len(colors)):
+        color = tuple(colors[index])
+        if color in palette:
+            capacities[palette.index(color)] += 1
+        else:
+            palette.append(color)
+            capacities.append(1)
+
+    return palette, capacities
+
+
+def _arrange_domain_colors(
+    colors: List[Tuple], neighbors: List[Dict[int, int]], random_seed: int
+) -> List[Tuple]:
+    """
+    Assign sampled colors to separate spatial neighbors, then improve by swaps.
+
+    Args:
+        colors (List[Tuple]): Sampled palette entries, including repetitions.
+        neighbors (List[Dict[int, int]]): Neighbor indices and weights for each domain.
+        random_seed (int): Seed for local palette ordering.
+
+    Returns:
+        List[Tuple]: Rearranged colors in domain insertion order.
+    """
+    if len(colors) < 2:
+        return list(colors)
+
+    palette, capacities = _get_palette(colors, random_seed)
+    lab = _to_oklab(palette)
+    distances = np.linalg.norm(lab[:, None] - lab[None, :], axis=2)
+    assignments = [-1] * len(colors)
+    uses = [0] * len(palette)
+    order = sorted(range(len(colors)), key=lambda index: (-sum(neighbors[index].values()), index))
+    for index in order:
+        available = [entry for entry in range(len(palette)) if uses[entry] < capacities[entry]]
+        assigned_neighbors = [
+            assignments[node] for node in neighbors[index] if assignments[node] >= 0
+        ]
+        entry = min(
+            available,
+            key=lambda entry: (
+                uses[entry],
+                -min((distances[entry, other] for other in assigned_neighbors), default=0.0),
+                entry,
+            ),
+        )
+        assignments[index] = entry
+        uses[entry] += 1
+
+    return [palette[entry] for entry in _improve_domain_colors(assignments, neighbors, distances)]
+
+
+def _get_swap_gain(
+    first: int,
+    second: int,
+    assignments: List[int],
+    neighbors: List[Dict[int, int]],
+    costs: np.ndarray,
+) -> float:
+    """
+    Compute how much swapping two domains' colors would reduce the weighted neighbor cost.
+
+    Args:
+        first (int): Index of the first domain.
+        second (int): Index of the second domain.
+        assignments (List[int]): Palette indices for domains in insertion order.
+        neighbors (List[Dict[int, int]]): Neighbor indices and weights for each domain.
+        costs (np.ndarray): Pairwise cost between palette entries, higher for similar colors.
+
+    Returns:
+        float: Cost reduction from the swap; positive when the swap helps.
+    """
+    gain = 0.0
+    for index, other in ((first, second), (second, first)):
+        old, new = assignments[index], assignments[other]
+        for node, weight in neighbors[index].items():
+            if node != other:
+                gain += weight * (costs[old, assignments[node]] - costs[new, assignments[node]])
+
+    return gain
+
+
+def _improve_domain_colors(
+    assignments: List[int], neighbors: List[Dict[int, int]], distances: np.ndarray
+) -> List[int]:
+    """
+    Reduce weighted neighbor cost by swapping palette assignments between domains.
+
+    Args:
+        assignments (List[int]): Palette indices for domains in insertion order.
+        neighbors (List[Dict[int, int]]): Neighbor indices and weights for each domain.
+        distances (np.ndarray): Pairwise OKLab distances between palette entries.
+
+    Returns:
+        List[int]: Improved palette indices for domains in insertion order.
+    """
+    assignments = list(assignments)
+    costs = 1.0 / (distances + _DISTANCE_OFFSET)
+    for _ in range(_MAX_SWAP_PASSES):
+        improved = False
+        for first in range(len(assignments)):
+            for second in range(first + 1, len(assignments)):
+                if assignments[first] == assignments[second]:
+                    continue
+                if _get_swap_gain(first, second, assignments, neighbors, costs) > _MIN_SWAP_GAIN:
+                    assignments[first], assignments[second] = assignments[second], assignments[first]
+                    improved = True
+        if not improved:
+            break
+
+    return assignments
 
 
 def _get_composite_node_colors(
@@ -192,7 +406,7 @@ def _get_composite_node_colors(
     composite_colors = np.zeros((num_nodes, 4))
     # If blending is not required, directly assign domain colors to nodes
     if not blend_colors:
-        for domain_id, nodes in graph.domain_id_to_node_ids_map.items():
+        for domain_id, nodes in graph.domain_id_to_displayed_node_ids_map.items():
             color = domain_ids_to_colors[domain_id]
             for node in nodes:
                 composite_colors[node] = color
@@ -222,6 +436,8 @@ def _get_composite_node_colors(
             # Assign the composite color to the node
             composite_colors[node] = composite_color
 
+    # Leave nodes pruned from display uncolored
+    composite_colors[graph.pruned_node_ids] = 0
     return composite_colors
 
 
@@ -232,7 +448,7 @@ def _get_colors(
     random_seed: int = 888,
 ) -> List[Tuple]:
     """
-    Generate a list of RGBA colors for domains, ensuring maximally separated colors for nearby domains.
+    Sample evenly spaced colormap positions and shuffle the resulting domain colors.
 
     Args:
         domain_id_to_node_ids_map (Dict[int, Any]): Mapping from domain IDs to lists of node IDs.
@@ -251,10 +467,10 @@ def _get_colors(
         rgba = to_rgba(color, num_repeats=num_domains)
         return list(rgba)
 
-    # Load colormap and generate a large, maximally separated set of colors
+    # Load colormap and sample evenly spaced positions
     colormap = matplotlib.colormaps.get_cmap(cmap)
     color_positions = np.linspace(0, 1, num_domains, endpoint=False)
-    # Shuffle color positions to avoid spatial clustering of similar colors
+    # Shuffle color positions using the specified seed
     np.random.shuffle(color_positions)
     # Assign colors based on positions in the colormap
     colors = [colormap(pos) for pos in color_positions]
@@ -287,7 +503,8 @@ def _blend_colors_perceptually(
     blended_color = [channel ** (1 / gamma) for channel in blended_color]
     # Average the alpha channel separately (no gamma correction on alpha)
     alpha = np.dot(proportions, [color[3] for color in colors])
-    return tuple(blended_color + [alpha])
+    # Proportions sum to 1 only up to rounding, so clip: a channel of 1.0000000000000002 is not a valid color
+    return tuple(np.clip(blended_color + [alpha], 0.0, 1.0))
 
 
 def _transform_colors(
