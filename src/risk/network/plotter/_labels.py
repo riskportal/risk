@@ -963,6 +963,9 @@ class Labels:
             # Add to combined_lines only unique words
             combined_lines += try_combinations(words_to_add)
 
+        # Words that are all longer than a line keep a line each, so that the domain keeps a label
+        if not combined_lines:
+            combined_lines = words
         # Join the final combined lines with TERM_DELIMITER, a special separator for line breaks
         return TERM_DELIMITER.join(combined_lines[:max_label_lines])
 

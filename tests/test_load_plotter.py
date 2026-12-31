@@ -627,6 +627,24 @@ def test_combine_words_keeps_a_word_that_fits_or_has_no_hyphen(graph):
         plt.close("all")
 
 
+def test_combine_words_keeps_long_words_when_no_word_fits_a_line(graph):
+    """
+    Test that words all longer than a line take a line each instead of leaving an empty label.
+
+    Args:
+        graph: The graph object whose labels are combined.
+    """
+    _, ax = plt.subplots()
+    try:
+        labeler = Labels(graph=graph, ax=ax)
+        words = ["mitochondrial", "transcription", "gluconeogenesis"]
+
+        assert labeler._combine_words(words, 12, 2) == TERM_DELIMITER.join(words[:2])
+        assert labeler._combine_words([], 12, 2) == ""
+    finally:
+        plt.close("all")
+
+
 def test_plot_sublabel(risk_obj, graph):
     """
     Test plotting a sublabel on the network using the plotter.
