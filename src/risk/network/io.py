@@ -674,10 +674,6 @@ class NetworkIO:
             G.clear()
             G.add_nodes_from(core.nodes(data=True))
             G.add_edges_from(core.edges(data=True))
-            if G.number_of_edges() == 0:
-                raise ValueError(
-                    f"No edges are left with min_edges_per_node={self.min_edges_per_node}. Lower it."
-                )
 
         # Log the number of nodes and edges before and after cleaning
         num_final_nodes = G.number_of_nodes()
