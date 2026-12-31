@@ -491,3 +491,19 @@ def test_get_weighted_description_ignores_rarity_for_a_small_library():
     assert get_weighted_description(phrases, scores, word_rarity) == get_weighted_description(
         phrases, scores
     )
+
+
+def test_load_annotation_dict_default_term_sizes(risk_obj, dummy_network):
+    """
+    Test that by default a term needs two network nodes and has no upper size limit.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network the annotation is matched to.
+    """
+    labels = [data["label"] for _, data in dummy_network.nodes(data=True)]
+    content = {"single": labels[:1], "pair": labels[:2], "all": labels}
+
+    annotation = risk_obj.load_annotation_dict(network=dummy_network, content=content)
+
+    assert annotation["ordered_annotation"] == ("pair", "all")
