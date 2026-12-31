@@ -507,3 +507,20 @@ def test_load_annotation_dict_default_term_sizes(risk_obj, dummy_network):
     annotation = risk_obj.load_annotation_dict(network=dummy_network, content=content)
 
     assert annotation["ordered_annotation"] == ("pair", "all")
+
+
+def test_load_annotation_dict_counts_a_repeated_member_once(risk_obj, dummy_network):
+    """
+    Test that a node listed twice in a term counts as one member.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network the annotation is matched to.
+    """
+    first, second = [data["label"] for _, data in dummy_network.nodes(data=True)][:2]
+    content = {"repeated": [first, first], "pair": [first, second, second]}
+
+    annotation = risk_obj.load_annotation_dict(network=dummy_network, content=content)
+
+    assert annotation["ordered_annotation"] == ("pair",)
+    assert annotation["matrix"].max() == 1
