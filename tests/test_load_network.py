@@ -604,3 +604,28 @@ def test_load_network_without_edges_raises(risk_obj, edges, min_edges_per_node):
 
     with pytest.raises(ValueError, match="edges"):
         risk_obj.load_network_networkx(network=network, min_edges_per_node=min_edges_per_node)
+
+
+def test_load_network_cytoscape_leaves_the_working_directory_alone(
+    risk_obj, data_path, tmp_path, monkeypatch
+):
+    """
+    Test that loading a Cytoscape file writes nothing to, and removes nothing from, the working directory.
+
+    Args:
+        risk_obj: The RISK object instance used for loading the network.
+        data_path: The base path to the directory containing the Cytoscape file.
+        tmp_path: Temporary directory used as the working directory.
+        monkeypatch: Pytest fixture for changing the working directory.
+    """
+    filepath = (data_path / "cytoscape" / "michaelis_2023.cys").resolve()
+    existing = tmp_path / ".tmp_cytoscape"
+    existing.mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    risk_obj.load_network_cytoscape(
+        filepath=str(filepath), source_label="source", target_label="target", view_name=""
+    )
+
+    assert list(tmp_path.iterdir()) == [existing]
+
