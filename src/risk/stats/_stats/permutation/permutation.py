@@ -3,10 +3,9 @@ risk/stats/_stats/permutation/permutation
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 """
 
-from concurrent.futures import ProcessPoolExecutor, wait
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from concurrent.futures.process import BrokenProcessPool
 from multiprocessing import get_context
-from multiprocessing.managers import ValueProxy
 from typing import Any, Callable, Dict, List, Tuple, Union
 
 import numpy as np
@@ -15,6 +14,8 @@ from threadpoolctl import threadpool_limits
 from tqdm import tqdm
 
 from ._test_functions import DISPATCH_TEST_FUNCTIONS
+
+BATCHES_PER_WORKER = 20  # Batches handed to each worker, which sets how often progress moves
 
 
 def compute_permutation_test(
@@ -123,7 +124,7 @@ def _run_permutation_test(
     # Generate precomputed permutations
     permutations = [rng.permutation(idxs) for _ in range(num_permutations)]
 
-    # Skip the multiprocessing Pool/Manager when only one worker is requested
+    # Skip the worker processes when only one worker is requested
     if max_workers == 1:
         for permuted_idxs in tqdm(permutations, desc="Total progress"):
             annotation_matrix_permut = annotation[permuted_idxs]
@@ -141,51 +142,34 @@ def _run_permutation_test(
 
         return counts_depletion, counts_enrichment
 
-    # Determine the number of permutations to run in each worker process
-    subset_size = num_permutations // max_workers
-    remainder = num_permutations % max_workers
-
-    # Use the spawn context for creating a new multiprocessing pool
-    ctx = get_context("spawn")
-    total_progress = num_permutations
-
-    # Divide permutations into batches for workers
-    batch_size = subset_size + (1 if remainder > 0 else 0)
-    permutation_batches = [
-        permutations[i * batch_size : (i + 1) * batch_size] for i in range(max_workers)
+    # Hand out several batches per worker so that the progress bar moves as batches finish
+    batch_size = max(1, -(-num_permutations // (max_workers * BATCHES_PER_WORKER)))
+    batches = [
+        permutations[start : start + batch_size] for start in range(0, num_permutations, batch_size)
     ]
 
     # Execute the permutation test using multiprocessing
+    results = []
     try:
-        with ctx.Manager() as manager:
-            progress_counter = manager.Value("i", 0)
-            # ProcessPoolExecutor raises BrokenProcessPool if a worker dies, unlike Pool, which
-            # silently respawns workers and leaves the run waiting forever
-            with ProcessPoolExecutor(max_workers=max_workers, mp_context=ctx) as executor:
-                futures = [
-                    executor.submit(
-                        _permutation_process_batch,
-                        permutation_batches[i],  # Pass the batch of precomputed permutations
-                        annotation,
-                        clusters_matrix_obsv,
-                        observed_cluster_scores,
-                        cluster_score_func,
-                        num_permutations,
-                        progress_counter,
-                        max_workers,
-                    )
-                    for i in range(max_workers)
-                ]
-
-                with tqdm(total=total_progress, desc="Total progress", position=0) as progress:
-                    # Update progress bar based on progress_counter
-                    pending = set(futures)
-                    while pending:
-                        _, pending = wait(pending, timeout=0.1)  # Wait for 100ms
-                        progress.update(progress_counter.value - progress.n)
-                    # Collect results before completing the bar so a failed run never shows 100%
-                    results = [future.result() for future in futures]
-                    progress.update(total_progress - progress.n)
+        # ProcessPoolExecutor raises BrokenProcessPool if a worker dies, unlike Pool, which
+        # silently respawns workers and leaves the run waiting forever. No Manager process is used:
+        # on Windows, one that dies while starting leaves its parent waiting forever.
+        with ProcessPoolExecutor(max_workers=max_workers, mp_context=get_context("spawn")) as pool:
+            futures = {
+                pool.submit(
+                    _permutation_process_batch,
+                    batch,  # Pass the batch of precomputed permutations
+                    annotation,
+                    clusters_matrix_obsv,
+                    observed_cluster_scores,
+                    cluster_score_func,
+                ): len(batch)
+                for batch in batches
+            }
+            with tqdm(total=num_permutations, desc="Total progress", position=0) as progress:
+                for future in as_completed(futures):
+                    results.append(future.result())
+                    progress.update(futures[future])
     except (BrokenProcessPool, EOFError) as e:
         raise RuntimeError(
             "A permutation worker process exited unexpectedly. RISK starts workers with the "
@@ -207,9 +191,6 @@ def _permutation_process_batch(
     clusters_matrix_obsv: csr_matrix,
     observed_cluster_scores: np.ndarray,
     cluster_score_func: Callable,
-    num_permutations: int,
-    progress_counter: ValueProxy,
-    max_workers: int,
 ) -> tuple:
     """
     Process a batch of permutations in a worker process.
@@ -220,9 +201,6 @@ def _permutation_process_batch(
         clusters_matrix_obsv (csr_matrix): Sparse binary matrix representing observed clusters.
         observed_cluster_scores (np.ndarray): Observed cluster scores.
         cluster_score_func (Callable): Function to calculate cluster scores.
-        num_permutations (int): Number of total permutations across all subsets.
-        progress_counter (multiprocessing.managers.ValueProxy): Shared counter for tracking progress.
-        max_workers (int): Number of workers for multiprocessing.
 
     Returns:
         tuple: Local counts of depletion and enrichment.
@@ -231,16 +209,10 @@ def _permutation_process_batch(
     local_counts_depletion = np.zeros(observed_cluster_scores.shape)
     local_counts_enrichment = np.zeros(observed_cluster_scores.shape)
 
-    # Limit the number of threads used by NumPy's BLAS implementation to 1 when more than one worker is used
+    # Each worker runs on one BLAS thread, since the workers already share the cores
     # NOTE: This does not work for Mac M chips due to a bug in the threadpoolctl package
     # This is currently a known issue and is being addressed by the maintainers [https://github.com/joblib/threadpoolctl/issues/135]
-    limits = None if max_workers == 1 else 1
-    with threadpool_limits(limits=limits, user_api="blas"):
-        # Initialize a local counter for batched progress updates
-        local_progress = 0
-        # Calculate the modulo value based on total permutations for 1/100th frequency updates
-        modulo_value = max(1, num_permutations // 100)
-
+    with threadpool_limits(limits=1, user_api="blas"):
         for permuted_idxs in permutations:
             # Apply precomputed permutation
             annotation_matrix_permut = annotation_matrix[permuted_idxs]
@@ -258,14 +230,5 @@ def _permutation_process_batch(
                 local_counts_enrichment,
                 permuted_cluster_scores >= observed_cluster_scores,
             )
-
-            # Update progress
-            local_progress += 1
-            if local_progress % modulo_value == 0:
-                progress_counter.value += modulo_value
-
-        # Final progress update for any remaining iterations
-        if local_progress % modulo_value != 0:
-            progress_counter.value += modulo_value
 
     return local_counts_depletion, local_counts_enrichment
