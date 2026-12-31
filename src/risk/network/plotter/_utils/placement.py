@@ -56,8 +56,9 @@ def slide_labels_inward(
 
         place = starts[domain]
         length = distance_to_target[domain]
-        if length > 0:
-            step = SLIDE_STEP * min(half_width, half_height)
+        step = SLIDE_STEP * min(half_width, half_height)
+        # A blank label has no size, so it cannot be slid and stays at its start
+        if length > 0 and step > 0:
             direction = (targets[domain] - starts[domain]) / length
             moved_out = 0
             while moved_out < MAX_OUTWARD_STEPS and is_blocked(place):

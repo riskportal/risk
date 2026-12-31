@@ -507,6 +507,22 @@ def test_slide_labels_inward_moves_a_label_out_when_its_start_is_blocked():
     assert placed[1][0] > 10.0 + 1.0  # clear of the node, on the side away from the target
 
 
+def test_slide_labels_inward_leaves_a_label_without_size_at_its_start():
+    """
+    Test that a blank label, which has no size to slide by, stays where it starts.
+    """
+    start = np.array([10.0, 0.0])
+
+    placed = slide_labels_inward(
+        starts={1: start},
+        targets={1: np.array([0.0, 0.0])},
+        half_sizes={1: (0.0, 0.0)},
+        node_coordinates=np.array([[0.0, 0.0]]),
+    )
+
+    assert np.array_equal(placed[1], start)
+
+
 def test_plot_labels_fitted_keeps_labels_off_nodes_and_each_other(risk_obj, graph):
     """
     Test that fitted placement clears the nodes the ring lays labels over, and that an unknown placement is an error.
