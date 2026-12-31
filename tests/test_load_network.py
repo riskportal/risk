@@ -586,3 +586,21 @@ def test_deterministic_node_coordinates(risk_obj, data_path):
     coords1 = [(attrs["x"], attrs["y"]) for n, attrs in sorted(net1.nodes(data=True))]
     coords2 = [(attrs["x"], attrs["y"]) for n, attrs in sorted(net2.nodes(data=True))]
     np.testing.assert_allclose(coords1, coords2, err_msg="Node coordinates are not deterministic")
+
+
+@pytest.mark.parametrize("edges, min_edges_per_node", [([], 0), ([(0, 1)], 2)])
+def test_load_network_without_edges_raises(risk_obj, edges, min_edges_per_node):
+    """
+    Test that a network with no edges, before or after pruning, is refused with a clear message.
+
+    Args:
+        risk_obj: The RISK object instance used for loading the network.
+        edges: Edges of the two-node network.
+        min_edges_per_node: Pruning threshold passed to the loader.
+    """
+    network = nx.Graph()
+    network.add_nodes_from([(0, {"x": 0.0, "y": 0.0}), (1, {"x": 1.0, "y": 1.0})])
+    network.add_edges_from(edges)
+
+    with pytest.raises(ValueError, match="edges"):
+        risk_obj.load_network_networkx(network=network, min_edges_per_node=min_edges_per_node)
