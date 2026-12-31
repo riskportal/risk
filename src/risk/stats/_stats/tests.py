@@ -29,21 +29,18 @@ def compute_binom_test(
     Raises:
         ValueError: If an invalid null_distribution value is provided.
     """
-    # Get the total number of nodes in the network
-    total_nodes = clusters.shape[1]
-
-    # Compute sums (remain sparse here)
-    cluster_sizes = clusters.sum(axis=1)  # Row sums
-    annotation_totals = annotation.sum(axis=0)  # Column sums
-    # Compute probabilities (convert to dense)
     if null_distribution == "network":
-        p_values = (annotation_totals / total_nodes).A.flatten()  # Dense 1D array
+        background_nodes = np.ones(clusters.shape[1], dtype=bool)
     elif null_distribution == "annotation":
-        p_values = (annotation_totals / annotation.sum()).A.flatten()  # Dense 1D array
+        background_nodes = annotation.sum(axis=1).A.flatten() > 0
     else:
         raise ValueError(
             "Invalid null_distribution value. Choose either 'network' or 'annotation'."
         )
+
+    # A cluster's size and a term's probability are both counted over the background nodes
+    cluster_sizes = clusters[:, background_nodes].sum(axis=1)  # Row sums
+    p_values = (annotation.sum(axis=0) / background_nodes.sum()).A.flatten()  # Dense 1D array
 
     # Observed counts (sparse matrix multiplication)
     annotated_counts = clusters @ annotation  # Sparse result
@@ -103,16 +100,18 @@ def compute_chi2_test(
     annotation_sums = np.asarray(annotation_sums).reshape(1, -1)  # Ensure row vector shape
 
     # Observed values: number of annotated nodes in each cluster
-    observed = clusters.T @ annotation  # Shape: (clusters, annotation)
+    observed = (clusters.T @ annotation).toarray()  # Shape: (clusters, annotation)
     # Expected values under the null
     expected = (cluster_sums @ annotation_sums) / background_population
     # Chi-squared statistic: sum((observed - expected)^2 / expected)
     with np.errstate(divide="ignore", invalid="ignore"):  # Handle divide-by-zero
         chi2_stat = np.where(expected > 0, np.power(observed - expected, 2) / expected, 0)
 
-    # Compute p-values for enrichment (upper tail) and depletion (lower tail)
-    enrichment_pvals = chi2.sf(chi2_stat, df=1)  # Survival function for upper tail
-    depletion_pvals = chi2.cdf(chi2_stat, df=1)  # Cumulative distribution for lower tail
+    # The statistic ignores direction, so each tail takes half the p-value on its own side of the
+    # expected count and the complement on the other
+    half_pvals = chi2.sf(chi2_stat, df=1) / 2
+    enrichment_pvals = np.where(observed > expected, half_pvals, 1 - half_pvals)
+    depletion_pvals = np.where(observed < expected, half_pvals, 1 - half_pvals)
 
     return {"depletion_pvals": depletion_pvals, "enrichment_pvals": enrichment_pvals}
 

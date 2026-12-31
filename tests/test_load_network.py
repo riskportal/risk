@@ -586,3 +586,42 @@ def test_deterministic_node_coordinates(risk_obj, data_path):
     coords1 = [(attrs["x"], attrs["y"]) for n, attrs in sorted(net1.nodes(data=True))]
     coords2 = [(attrs["x"], attrs["y"]) for n, attrs in sorted(net2.nodes(data=True))]
     np.testing.assert_allclose(coords1, coords2, err_msg="Node coordinates are not deterministic")
+
+
+def test_load_network_without_edges_raises(risk_obj):
+    """
+    Test that a network with no edges is refused with a clear message.
+
+    Args:
+        risk_obj: The RISK object instance used for loading the network.
+    """
+    network = nx.Graph()
+    network.add_nodes_from([(0, {"x": 0.0, "y": 0.0}), (1, {"x": 1.0, "y": 1.0})])
+
+    with pytest.raises(ValueError, match="no edges"):
+        risk_obj.load_network_networkx(network=network)
+
+
+def test_load_network_cytoscape_leaves_the_working_directory_alone(
+    risk_obj, data_path, tmp_path, monkeypatch
+):
+    """
+    Test that loading a Cytoscape file writes nothing to, and removes nothing from, the working directory.
+
+    Args:
+        risk_obj: The RISK object instance used for loading the network.
+        data_path: The base path to the directory containing the Cytoscape file.
+        tmp_path: Temporary directory used as the working directory.
+        monkeypatch: Pytest fixture for changing the working directory.
+    """
+    filepath = (data_path / "cytoscape" / "michaelis_2023.cys").resolve()
+    existing = tmp_path / ".tmp_cytoscape"
+    existing.mkdir()
+    monkeypatch.chdir(tmp_path)
+
+    risk_obj.load_network_cytoscape(
+        filepath=str(filepath), source_label="source", target_label="target", view_name=""
+    )
+
+    assert list(tmp_path.iterdir()) == [existing]
+

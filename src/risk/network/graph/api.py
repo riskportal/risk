@@ -10,7 +10,7 @@ import networkx as nx
 import numpy as np
 import pandas as pd
 
-from ...annotation import define_top_annotation
+from ...annotation import define_top_annotation, get_word_rarity
 from ...log import log_header, logger, params
 from ...cluster import (
     define_domains,
@@ -44,6 +44,7 @@ class GraphAPI:
         linkage_threshold: Union[float, str] = 0.2,
         min_cluster_size: int = 5,
         max_cluster_size: int = 1000,
+        max_label_words: Union[int, None] = 6,
     ) -> Graph:
         """
         Load and process the network graph, defining top annotations and domains.
@@ -57,11 +58,11 @@ class GraphAPI:
             fdr_cutoff (float, optional): FDR cutoff for significance. BH q-values are always
                 computed; this only thresholds them. Defaults to 1.0 (permissive; excludes
                 nothing based on FDR).
-            display_prune_threshold (float, optional): Prunes spatially diffuse or isolated
-                nodes based on layout distance, using neither enrichment strength nor statistical
-                significance. Runs after enrichment, so clustering, enrichment, and statistical
-                testing are unaffected, but pruned nodes drop out of their domains, which changes
-                domain grouping, labels, and node sizes. Defaults to 0.0.
+            display_prune_threshold (float, optional): Hides spatially diffuse or isolated nodes
+                based on layout distance, using neither enrichment strength nor statistical
+                significance. Display only: domains, terms, labels, and the summary are defined
+                from all nodes, so clustering, enrichment, and statistical testing are unaffected.
+                Defaults to 0.0.
             linkage_criterion (str, optional): Clustering criterion for defining domains. Defaults to "distance".
             linkage_method (str, optional): Clustering method to use. Choose "auto" to optimize. Defaults to "average".
             linkage_metric (str, optional): Metric to use for calculating distances. Choose "auto" to optimize.
@@ -70,10 +71,23 @@ class GraphAPI:
                 Defaults to 0.2.
             min_cluster_size (int, optional): Minimum size for significant clusters. Defaults to 5.
             max_cluster_size (int, optional): Maximum size for significant clusters. Defaults to 1000.
+            max_label_words (int, optional): Maximum number of words in a domain's description. Use
+                None for no limit. Defaults to 6.
 
         Returns:
             Graph: A fully initialized and processed Graph object.
+
+        Raises:
+            ValueError: If pval_cutoff, fdr_cutoff, or display_prune_threshold is outside [0, 1].
         """
+        for name, value in (
+            ("pval_cutoff", pval_cutoff),
+            ("fdr_cutoff", fdr_cutoff),
+            ("display_prune_threshold", display_prune_threshold),
+        ):
+            if not 0 <= value <= 1:
+                raise ValueError(f"Invalid {name} {value!r}. Must be between 0 and 1.")
+
         # Log the parameters and display headers
         log_header("Finding significant clusters")
         params.log_graph(
@@ -87,6 +101,7 @@ class GraphAPI:
             linkage_threshold=linkage_threshold,
             min_cluster_size=min_cluster_size,
             max_cluster_size=max_cluster_size,
+            max_label_words=max_label_words,
         )
 
         # Make a copy of the network to avoid modifying the original
@@ -107,7 +122,7 @@ class GraphAPI:
         )
 
         log_header("Processing significant clusters")
-        # Process significant clusters for layout-based display pruning
+        # Process significant clusters and identify nodes to prune from display
         processed_clusters = process_significant_clusters(
             network=network,
             significant_clusters=significant_clusters,
@@ -144,6 +159,8 @@ class GraphAPI:
             top_annotation=top_annotation,
             min_cluster_size=min_cluster_size,
             max_cluster_size=max_cluster_size,
+            word_rarity=get_word_rarity(annotation["ordered_annotation"]),
+            max_label_words=max_label_words,
         )
 
         # Resolve each node-domain association's contributing terms and paired raw statistics
@@ -175,6 +192,7 @@ class GraphAPI:
             node_domain_terms=node_domain_terms,
             node_domain_pvals=node_domain_pvals,
             node_domain_fdrs=node_domain_fdrs,
+            pruned_node_ids=processed_clusters["pruned_node_ids"],
         )
 
     def _define_top_annotation(

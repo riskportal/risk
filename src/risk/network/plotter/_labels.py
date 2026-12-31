@@ -3,6 +3,7 @@ risk/network/plotter/_labels
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 """
 
+import re
 from typing import Any, Dict, List, Tuple, Union
 
 import matplotlib.pyplot as plt
@@ -11,9 +12,18 @@ import pandas as pd
 
 from ...log import params
 from ..graph import Graph
-from ._utils import calculate_bounding_box, get_annotated_domain_colors, to_rgba
+from ._utils import (
+    calculate_bounding_box,
+    get_annotated_domain_colors,
+    slide_labels_inward,
+    to_rgba,
+)
 
 TERM_DELIMITER = "::::"  # String used to separate multiple domain terms when constructing composite domain labels
+RING_TURNS = 24  # Starting angles tried for the label ring within one spacing between labels
+FENCE_RANGES = 1.5  # Tukey's upper fence: interquartile ranges past the upper quartile mark an outlier node
+LABEL_MARGIN = 0.4  # Room kept round a fitted label, as a share of one line of its text
+MIN_NODES_FOR_FENCE = 4  # Fewer nodes have no quartiles worth fencing, so none is an outlier
 
 
 class Labels:
@@ -55,6 +65,7 @@ class Labels:
         ids_to_keep: Union[List, Tuple, np.ndarray, None] = None,
         ids_to_labels: Union[Dict[int, str], None] = None,
         label_mode: str = "compressed",
+        placement: str = "ring",
     ) -> None:
         """
         Annotate the network graph with labels for different domains, positioned around the network for clarity.
@@ -95,8 +106,12 @@ class Labels:
                 across a domain's terms, or "top_term" for the domain's highest-scoring annotation term, kept verbatim. In "top_term"
                 mode, `words_to_omit`, `min_chars_per_line`, and `min_label_lines` do not apply, as with `ids_to_labels`, which takes
                 precedence in either mode. Defaults to "compressed".
+            placement (str, optional): Where labels stand. "ring" places them on a ring around the network. "fitted" starts
+                them on the ring, then slides each in toward its domain until it would touch a node or another label, which
+                suits a small network or a subnetwork. Defaults to "ring".
 
         Raises:
+            ValueError: If `placement` is not "ring" or "fitted".
             ValueError: If `label_mode` is not "compressed" or "top_term".
             ValueError: If the number of provided `ids_to_keep` exceeds `max_labels`.
         """
@@ -127,8 +142,12 @@ class Labels:
             label_ids_to_keep=ids_to_keep,
             label_ids_to_labels=ids_to_labels,
             label_mode=label_mode,
+            label_placement=placement,
         )
 
+        # Validate placement before any label processing
+        if placement not in ("ring", "fitted"):
+            raise ValueError(f"Invalid placement '{placement}'. Allowed values are 'ring' or 'fitted'.")
         # Validate label_mode before any label processing
         if label_mode not in ("compressed", "top_term"):
             raise ValueError(
@@ -139,7 +158,7 @@ class Labels:
         ids_to_keep = tuple(ids_to_keep) if ids_to_keep else tuple()
         # Set max_labels to the total number of domains if not provided (None)
         if max_labels is None:
-            max_labels = len(self.graph.domain_id_to_node_ids_map)
+            max_labels = len(self.graph.domain_id_to_displayed_node_ids_map)
         # Set max_label_lines and max_chars_per_line to large numbers if not provided (None)
         if max_label_lines is None:
             max_label_lines = int(1e6)
@@ -154,7 +173,7 @@ class Labels:
 
         # Calculate the center and radius of domains to position labels around the network
         domain_id_to_centroid_map = {}
-        for domain_id, node_ids in self.graph.domain_id_to_node_ids_map.items():
+        for domain_id, node_ids in self.graph.domain_id_to_displayed_node_ids_map.items():
             if node_ids:  # Skip if the domain has no nodes
                 domain_id_to_centroid_map[domain_id] = self._calculate_domain_centroid(node_ids)
 
@@ -207,26 +226,37 @@ class Labels:
         best_label_positions = self._calculate_best_label_positions(
             filtered_domain_centroids, center, radius, offset
         )
+        # Split by special key TERM_DELIMITER into the lines each label is drawn in
+        label_texts = {
+            domain: self._format_label(filtered_domain_terms[domain], fontcase)
+            for domain in best_label_positions
+        }
+        if placement == "fitted":
+            best_label_positions = self._fit_label_positions(
+                best_label_positions, label_texts, filtered_domain_centroids, font, fontsize
+            )
         # Convert all domain colors to RGBA using the to_rgba helper function
         fontcolor_rgba = to_rgba(
-            color=fontcolor, alpha=fontalpha, num_repeats=len(self.graph.domain_id_to_node_ids_map)
+            color=fontcolor,
+            alpha=fontalpha,
+            num_repeats=len(self.graph.domain_id_to_displayed_node_ids_map),
         )
         arrow_color_rgba = to_rgba(
             color=arrow_color,
             alpha=arrow_alpha,
-            num_repeats=len(self.graph.domain_id_to_node_ids_map),
+            num_repeats=len(self.graph.domain_id_to_displayed_node_ids_map),
         )
 
         # Annotate the network with labels
         for idx, (domain, pos) in zip(valid_indices, best_label_positions.items()):
-            centroid = filtered_domain_centroids[domain]
-            # Split by special key TERM_DELIMITER to split annotation into multiple lines
-            terms = filtered_domain_terms[domain].split(TERM_DELIMITER)
-            if fontcase is not None:
-                terms = self._apply_str_transformation(words=terms, transformation=fontcase)
+            target = self._calculate_label_target(
+                self.graph.domain_id_to_displayed_node_ids_map[domain],
+                filtered_domain_centroids[domain],
+                pos,
+            )
             self.ax.annotate(
-                "\n".join(terms),
-                xy=centroid,
+                label_texts[domain],
+                xy=target,
                 xytext=pos,
                 textcoords="data",
                 ha="center",
@@ -246,7 +276,7 @@ class Labels:
 
         # Overlay domain ID at the centroid regardless of max_labels if requested
         if overlay_ids:
-            for idx, domain in enumerate(self.graph.domain_id_to_node_ids_map):
+            for idx, domain in enumerate(self.graph.domain_id_to_displayed_node_ids_map):
                 centroid = domain_id_to_centroid_map[domain]
                 self.ax.text(
                     centroid[0],
@@ -399,6 +429,109 @@ class Labels:
         # Map the domain to the coordinates of its central node
         domain_central_node = node_positions[central_node_idx]
         return domain_central_node
+
+    def _format_label(self, domain_terms: str, fontcase: Union[str, Dict[str, str], None]) -> str:
+        """
+        Turn a domain's terms into the text of its label, one term per line.
+
+        Args:
+            domain_terms (str): The domain's terms joined by TERM_DELIMITER.
+            fontcase (str, Dict[str, str], None): Case transformation applied to the words, as in `plot_labels`.
+
+        Returns:
+            str: The label's text.
+        """
+        terms = domain_terms.split(TERM_DELIMITER)
+        if fontcase is not None:
+            terms = self._apply_str_transformation(words=terms, transformation=fontcase)
+        return "\n".join(terms)
+
+    def _fit_label_positions(
+        self,
+        label_positions: Dict[int, np.ndarray],
+        label_texts: Dict[int, str],
+        domain_centroids: Dict[int, np.ndarray],
+        font: str,
+        fontsize: int,
+    ) -> Dict[int, np.ndarray]:
+        """
+        Slide labels in from their ring places toward their domains, as far as they fit.
+
+        Args:
+            label_positions (Dict[int, np.ndarray]): Ring place of each label, by domain.
+            label_texts (Dict[int, str]): Text of each label, by domain.
+            domain_centroids (Dict[int, np.ndarray]): Central node of each labeled domain.
+            font (str): Font of the label text.
+            fontsize (int): Font size of the label text.
+
+        Returns:
+            Dict[int, np.ndarray]: Fitted place of each label, in the order of `label_positions`.
+        """
+        targets = {
+            domain: self._calculate_label_target(
+                self.graph.domain_id_to_displayed_node_ids_map[domain],
+                domain_centroids[domain],
+                position,
+            )
+            for domain, position in label_positions.items()
+        }
+        half_sizes = {
+            domain: self._measure_label_half_size(text, font, fontsize)
+            for domain, text in label_texts.items()
+        }
+        return slide_labels_inward(
+            label_positions, targets, half_sizes, self.graph.node_coordinates
+        )
+
+    def _measure_label_half_size(
+        self, text: str, font: str, fontsize: int
+    ) -> Tuple[float, float]:
+        """
+        Measure half the width and height of a label in data units, with the room kept round it.
+
+        Args:
+            text (str): Text of the label.
+            font (str): Font of the label text.
+            fontsize (int): Font size of the label text.
+
+        Returns:
+            Tuple[float, float]: Half width and half height, margin included.
+        """
+        artist = self.ax.text(0, 0, text, fontsize=fontsize, fontname=font)
+        try:
+            corners = self.ax.transData.inverted().transform(artist.get_window_extent().get_points())
+        finally:
+            artist.remove()
+        width, height = np.abs(corners[1] - corners[0])
+        margin = LABEL_MARGIN * height / (text.count("\n") + 1)
+        return width / 2 + margin, height / 2 + margin
+
+    def _calculate_label_target(
+        self, nodes: List, centroid: np.ndarray, label_position: Tuple[float, float]
+    ) -> np.ndarray:
+        """
+        Find where a label's arrow ends: the domain's node nearest the label, skipping stray nodes.
+
+        A node is stray when its distance from the domain's centroid lies beyond Tukey's upper fence,
+        so the arrow meets the body of the domain rather than a node that stretches it. The centroid
+        is itself a node of the domain and is never beyond the fence, so a target always exists.
+
+        Args:
+            nodes (List): Node indices of the domain.
+            centroid (np.ndarray): The domain's central node coordinates.
+            label_position (Tuple[float, float]): Where the label's text is placed.
+
+        Returns:
+            np.ndarray: Coordinates of the node the arrow points to.
+        """
+        positions = self.graph.node_coordinates[nodes, :]
+        distances_from_centroid = np.linalg.norm(positions - centroid, axis=1)
+        fence = np.inf
+        if len(nodes) >= MIN_NODES_FOR_FENCE:
+            lower, upper = np.percentile(distances_from_centroid, [25, 75])
+            fence = upper + FENCE_RANGES * (upper - lower)
+        body = positions[distances_from_centroid <= fence]
+        return body[np.argmin(np.linalg.norm(body - np.asarray(label_position), axis=1))]
 
     def _process_ids_to_keep(
         self,
@@ -669,12 +802,11 @@ class Labels:
         # Set custom labels from significant terms
         terms = self.graph.domain_id_to_domain_terms_map[domain_id].split(" ")
         # Apply words_to_omit and word length constraints
-        if words_to_omit:
-            terms = [
-                term
-                for term in terms
-                if term.lower() not in words_to_omit and len(term) >= min_chars_per_line
-            ]
+        terms = [
+            term
+            for term in terms
+            if term.lower() not in (words_to_omit or []) and len(term) >= min_chars_per_line
+        ]
 
         # Use the combine_words function directly to handle word combinations and length constraints
         compressed_terms = self._combine_words(list(terms), max_chars_per_line, max_label_lines)
@@ -726,6 +858,36 @@ class Labels:
             ids_to_colors=ids_to_colors,
             random_seed=random_seed,
         )
+
+    def _break_long_words(self, words: List[str], max_chars_per_line: int) -> List[str]:
+        """
+        Break each word longer than a line after its hyphens into pieces that fit, so that a long
+        hyphenated word is kept rather than dropped.
+
+        Args:
+            words (List[str]): List of words to break.
+            max_chars_per_line (int): Maximum number of characters in a line to display.
+
+        Returns:
+            List[str]: The words, with each word too long for a line broken into pieces.
+        """
+        broken_words = []
+        for word in words:
+            # A word that fits, or has no hyphen to break at, is left as it is
+            if len(word) <= max_chars_per_line or "-" not in word:
+                broken_words.append(word)
+                continue
+
+            piece = ""
+            for part in re.split(r"(?<=-)", word):
+                if piece and len(piece) + len(part) > max_chars_per_line:
+                    broken_words.append(piece)
+                    piece = part
+                else:
+                    piece += part
+            broken_words.append(piece)
+
+        return broken_words
 
     def _combine_words(
         self, words: List[str], max_chars_per_line: int, max_label_lines: int
@@ -782,7 +944,8 @@ class Labels:
 
             return combined_lines
 
-        # Main logic: start with max_label_lines number of words
+        # Main logic: break words too long for a line, then start with max_label_lines number of words
+        words = self._break_long_words(words, max_chars_per_line)
         combined_lines = try_combinations(words[:max_label_lines])
         remaining_words = words[max_label_lines:]  # Remaining words after the initial batch
         # Track words that have already been added
@@ -800,6 +963,9 @@ class Labels:
             # Add to combined_lines only unique words
             combined_lines += try_combinations(words_to_add)
 
+        # Words that are all longer than a line keep a line each, so that the domain keeps a label
+        if not combined_lines:
+            combined_lines = words
         # Join the final combined lines with TERM_DELIMITER, a special separator for line breaks
         return TERM_DELIMITER.join(combined_lines[:max_label_lines])
 
@@ -822,18 +988,41 @@ class Labels:
         Returns:
             Dict[int, Any]: Optimized positions for labels.
         """
+        # Place nothing when no domain is labeled
+        if not filtered_domain_centroids:
+            return {}
+
         num_domains = len(filtered_domain_centroids)
-        # Calculate equidistant positions around the center for initial label placement
-        equidistant_positions = self._calculate_equidistant_positions_around_center(
-            center, radius, offset, num_domains
-        )
-        # Create a mapping of domains to their initial label positions
-        label_positions = dict(zip(filtered_domain_centroids.keys(), equidistant_positions))
-        # Optimize the label positions to minimize distance to domain centroids
-        return self._optimize_label_positions(label_positions, filtered_domain_centroids)
+        spacing = 2 * np.pi / num_domains
+        best_label_positions: Dict[int, Any] = {}
+        shortest_distance = np.inf
+        # Turn the ring through one spacing, as the start of the equidistant positions is arbitrary
+        for turn in range(RING_TURNS):
+            # Calculate equidistant positions around the center for initial label placement
+            equidistant_positions = self._calculate_equidistant_positions_around_center(
+                center, radius, offset, num_domains, start_angle=turn * spacing / RING_TURNS
+            )
+            # Create a mapping of domains to their initial label positions
+            label_positions = dict(zip(filtered_domain_centroids.keys(), equidistant_positions))
+            # Optimize the label positions to minimize distance to domain centroids
+            label_positions = self._optimize_label_positions(
+                label_positions, filtered_domain_centroids
+            )
+            # Keep the turn that leaves the labels nearest their domains, the earliest on a tie
+            total_distance = self._calculate_total_distance(
+                label_positions, filtered_domain_centroids
+            )
+            if total_distance < shortest_distance:
+                best_label_positions, shortest_distance = label_positions, total_distance
+        return best_label_positions
 
     def _calculate_equidistant_positions_around_center(
-        self, center: Tuple[float, float], radius: float, label_offset: float, num_domains: int
+        self,
+        center: Tuple[float, float],
+        radius: float,
+        label_offset: float,
+        num_domains: int,
+        start_angle: float = 0.0,
     ) -> List[np.ndarray]:
         """
         Calculate positions around a center at equidistant angles.
@@ -843,12 +1032,13 @@ class Labels:
             radius (float): The radius at which positions are calculated.
             label_offset (float): The offset added to the radius for label positioning.
             num_domains (int): The number of positions (or domains) to calculate.
+            start_angle (float, optional): The angle in radians of the first position. Defaults to 0.0.
 
         Returns:
             List[np.ndarray]: List of positions (as 2D numpy arrays) around the center.
         """
         # Calculate equidistant angles in radians around the center
-        angles = np.linspace(0, 2 * np.pi, num_domains, endpoint=False)
+        angles = start_angle + np.linspace(0, 2 * np.pi, num_domains, endpoint=False)
         # Compute the positions around the center using the angles
         return [
             center + (radius + label_offset) * np.array([np.cos(angle), np.sin(angle)])

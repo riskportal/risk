@@ -3,13 +3,20 @@ tests/test_load_plotter
 ~~~~~~~~~~~~~~~~~~~~~~~
 """
 
+import copy
+from types import SimpleNamespace
+
 import matplotlib
 import numpy as np
 import matplotlib.pyplot as plt
 import pytest
+from matplotlib.path import Path
+from matplotlib.text import Annotation
 
 from risk.network.plotter._labels import Labels, TERM_DELIMITER
-from risk.network.plotter._utils.colors import to_rgba
+from risk.network.plotter._utils.colors import _blend_colors_perceptually, to_rgba
+from risk.network.plotter._utils.placement import slide_labels_inward
+from risk.network.plotter._utils.layout import FITTED_MARGIN, calculate_fitted_perimeter
 
 # NOTE: Displaying plots during testing can cause the program to hang. Avoid including plot displays in tests.
 matplotlib.use("Agg")  # non-GUI backend
@@ -59,44 +66,22 @@ def plot_title(plotter):
         plt.close("all")
 
 
-def plot_circle_perimeter(plotter):
+def plot_perimeter(plotter):
     """
-    Plot a circle perimeter around the network using the plotter.
+    Plot a perimeter around the network using the plotter.
 
     Args:
         plotter: The initialized plotter object.
     """
     try:
-        plotter.plot_circle_perimeter(
+        plotter.plot_perimeter(
+            kind="circle",
             scale=1.05,
             center_offset_x=0.0,
             center_offset_y=0.0,
             linestyle="dashed",
             linewidth=1.5,
             color="black",
-            outline_alpha=1.0,
-            fill_alpha=0.0,
-        )
-    finally:
-        plt.close("all")
-
-
-def plot_contour_perimeter(plotter):
-    """
-    Plot a contour perimeter around the network using KDE-based contour.
-
-    Args:
-        plotter: The initialized plotter object.
-    """
-    try:
-        plotter.plot_contour_perimeter(
-            scale=1.0,
-            levels=5,
-            bandwidth=0.8,
-            grid_size=250,
-            color="black",
-            linestyle="solid",
-            linewidth=1.5,
             outline_alpha=1.0,
             fill_alpha=0.0,
         )
@@ -326,32 +311,51 @@ def test_plot_title(risk_obj, graph):
     assert plotter is not None  # Ensure the plotter is initialized
 
 
-def test_plot_circle_perimeter(risk_obj, graph):
+def test_plot_perimeter(risk_obj, graph):
     """
-    Test plotting a circle perimeter around the network using the plotter.
+    Test plotting a perimeter around the network using the plotter.
 
     Args:
         risk_obj: The RISK object instance used for plotting.
         graph: The graph object to be plotted.
     """
     plotter = initialize_plotter(risk_obj, graph)
-    plot_circle_perimeter(plotter)
+    plot_perimeter(plotter)
 
     assert plotter is not None  # Ensure the plotter is initialized
 
 
-def test_plot_contour_perimeter(risk_obj, graph):
+def test_fitted_perimeter_closes_round_every_node_and_follows_a_square():
     """
-    Test plotting a contour perimeter around the network using the plotter.
+    Test that the fitted perimeter holds every node and, for a square network, is the square grown by the margin.
+    """
+    rng = np.random.default_rng(0)
+    nodes = rng.normal(size=(200, 2))
+    perimeter = calculate_fitted_perimeter(nodes)
+    hull = Path(perimeter)
+    assert all(hull.contains_points(nodes))
+
+    square = np.array([[0.0, 0.0], [10.0, 0.0], [0.0, 10.0], [10.0, 10.0]])
+    margin = 10.0 / 2 * FITTED_MARGIN
+    assert perimeter_bounds(calculate_fitted_perimeter(square)) == pytest.approx(
+        (-margin, -margin, 10.0 + margin, 10.0 + margin)
+    )
+
+
+def test_plot_perimeter_rejects_an_unknown_kind(risk_obj, graph):
+    """
+    Test that an unknown perimeter kind is an error that names the allowed kinds.
 
     Args:
         risk_obj: The RISK object instance used for plotting.
         graph: The graph object to be plotted.
     """
     plotter = initialize_plotter(risk_obj, graph)
-    plot_contour_perimeter(plotter)
-
-    assert plotter is not None  # Ensure the plotter is initialized
+    try:
+        with pytest.raises(ValueError, match="'circle' or 'fitted'"):
+            plotter.plot_perimeter(kind="contour")
+    finally:
+        plt.close("all")
 
 
 def test_plot_network(risk_obj, graph):
@@ -422,6 +426,239 @@ def test_plot_labels(risk_obj, graph):
     plot_labels(plotter)
 
     assert plotter is not None  # Ensure the plotter is initialized
+
+
+def test_label_positions_turn_the_ring_to_shorten_the_total_distance(graph):
+    """
+    Test that turning the label ring leaves the labels nearer their domains than the unturned ring.
+
+    Args:
+        graph: The graph object whose labels are placed.
+    """
+    _, ax = plt.subplots()
+    try:
+        labeler = Labels(graph=graph, ax=ax)
+        rng = np.random.default_rng(0)
+        centroids = {domain: rng.normal(size=2) * 0.7 for domain in range(12)}
+        center, radius, offset = (0.0, 0.0), 1.0, 0.1
+
+        unturned = labeler._optimize_label_positions(
+            dict(
+                zip(
+                    centroids,
+                    labeler._calculate_equidistant_positions_around_center(
+                        center, radius, offset, len(centroids)
+                    ),
+                )
+            ),
+            centroids,
+        )
+        turned = labeler._calculate_best_label_positions(centroids, center, radius, offset)
+
+        assert labeler._calculate_total_distance(
+            turned, centroids
+        ) < labeler._calculate_total_distance(unturned, centroids)
+    finally:
+        plt.close("all")
+
+
+def test_blended_colors_stay_within_the_unit_range():
+    """
+    Test that blending opaque colors never rounds a channel above 1, which to_rgba would reject.
+    """
+    significances = [0.6984467305709401, 0.3989214239791038, 0.14509650502241123]  # rounds to 1.0000000000000002
+    blended = _blend_colors_perceptually([(0.2, 0.4, 0.9, 1.0)] * 3, significances)
+
+    assert max(blended) <= 1.0
+    to_rgba(color=blended, alpha=None)  # raised ValueError before the clip
+
+
+def test_slide_labels_inward_stops_at_a_node_and_clears_other_labels():
+    """
+    Test that a label slides in until its box would touch a node, and a second label stops behind the first.
+    """
+    nodes = np.array([[3.0, 0.0], [0.0, 0.0]])
+    half = (1.0, 0.5)
+    placed = slide_labels_inward(
+        starts={1: np.array([10.0, 0.0]), 2: np.array([12.0, 0.0])},
+        targets={1: np.array([0.0, 0.0]), 2: np.array([0.0, 0.0])},
+        half_sizes={1: half, 2: half},
+        node_coordinates=nodes,
+    )
+
+    # Label 1's left edge stops at the node (x = 3); label 2 stops against label 1's right edge
+    assert 4.0 <= placed[1][0] < 4.0 + 0.3 * 0.5
+    assert placed[2][0] >= placed[1][0] + 2 * half[0]
+    assert list(placed) == [1, 2]  # the order of the starts is kept
+
+
+def test_slide_labels_inward_moves_a_label_out_when_its_start_is_blocked():
+    """
+    Test that a label that starts on a node moves away from its target to the first free place.
+    """
+    nodes = np.array([[10.0, 0.0]])
+    placed = slide_labels_inward(
+        starts={1: np.array([10.0, 0.0])},
+        targets={1: np.array([0.0, 0.0])},
+        half_sizes={1: (1.0, 0.5)},
+        node_coordinates=nodes,
+    )
+
+    assert placed[1][0] > 10.0 + 1.0  # clear of the node, on the side away from the target
+
+
+def test_slide_labels_inward_leaves_a_label_without_size_at_its_start():
+    """
+    Test that a blank label, which has no size to slide by, stays where it starts.
+    """
+    start = np.array([10.0, 0.0])
+
+    placed = slide_labels_inward(
+        starts={1: start},
+        targets={1: np.array([0.0, 0.0])},
+        half_sizes={1: (0.0, 0.0)},
+        node_coordinates=np.array([[0.0, 0.0]]),
+    )
+
+    assert np.array_equal(placed[1], start)
+
+
+def test_plot_labels_fitted_keeps_labels_off_nodes_and_each_other(risk_obj, graph):
+    """
+    Test that fitted placement clears the nodes the ring lays labels over, and that an unknown placement is an error.
+
+    Args:
+        risk_obj: The RISK object instance used for plotting.
+        graph: The graph object to be plotted.
+    """
+
+    def labels_on_nodes(placement):
+        plotter = initialize_plotter(risk_obj, graph)
+        try:
+            plotter.plot_labels(placement=placement)
+            on_nodes = 0
+            for label in (a for a in plotter.ax.texts if isinstance(a, Annotation)):
+                half_width, half_height = plotter._measure_label_half_size(
+                    label.get_text(), "DejaVu Sans", 10
+                )
+                x, y = label.xyann
+                nodes = graph.node_coordinates
+                on_nodes += bool(
+                    (
+                        (nodes[:, 0] > x - half_width)
+                        & (nodes[:, 0] < x + half_width)
+                        & (nodes[:, 1] > y - half_height)
+                        & (nodes[:, 1] < y + half_height)
+                    ).any()
+                )
+            return on_nodes
+        finally:
+            plt.close("all")
+
+    assert labels_on_nodes("ring") > 0  # the test network is a square, so the ring crosses its corners
+    assert labels_on_nodes("fitted") == 0
+    plotter = initialize_plotter(risk_obj, graph)
+    try:
+        with pytest.raises(ValueError, match="'ring' or 'fitted'"):
+            plotter.plot_labels(placement="beside")
+    finally:
+        plt.close("all")
+
+
+def test_label_target_is_the_nearest_node_that_is_not_stray():
+    """
+    Test that a label's arrow ends on the domain's node nearest the label and skips a stray node.
+    """
+    _, ax = plt.subplots()
+    try:
+        coordinates = np.array(
+            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.5, 0.5], [9.0, 0.5]]
+        )
+        labeler = Labels(graph=SimpleNamespace(node_coordinates=coordinates), ax=ax)
+        nodes = list(range(len(coordinates)))
+        centroid = coordinates[4]
+
+        # The stray node (9, 0.5) is nearest the label but lies beyond the fence
+        target = labeler._calculate_label_target(nodes, centroid, (10.0, 0.5))
+        assert np.array_equal(target, [1.0, 0.0])
+        # From the left, the nearest node is the body's own
+        target = labeler._calculate_label_target(nodes, centroid, (-5.0, 1.0))
+        assert np.array_equal(target, [0.0, 1.0])
+        # Three nodes or fewer have no fence, so the nearest node is taken
+        target = labeler._calculate_label_target([0, 1, 5], coordinates[0], (10.0, 0.5))
+        assert np.array_equal(target, [9.0, 0.5])
+    finally:
+        plt.close("all")
+
+
+def test_label_positions_are_empty_without_labeled_domains(graph):
+    """
+    Test that no positions are calculated when no domain is labeled.
+
+    Args:
+        graph: The graph object whose labels are placed.
+    """
+    _, ax = plt.subplots()
+    try:
+        labeler = Labels(graph=graph, ax=ax)
+
+        assert labeler._calculate_best_label_positions({}, (0.0, 0.0), 1.0, 0.1) == {}
+    finally:
+        plt.close("all")
+
+
+def test_combine_words_breaks_a_long_hyphenated_word_at_its_hyphen(graph):
+    """
+    Test that a hyphenated word longer than a line is broken after its hyphen instead of dropped.
+
+    Args:
+        graph: The graph object whose labels are combined.
+    """
+    _, ax = plt.subplots()
+    try:
+        labeler = Labels(graph=graph, ax=ax)
+
+        combined = labeler._combine_words(["interferon-gamma", "response"], 12, 4)
+
+        assert combined == TERM_DELIMITER.join(["interferon-", "gamma", "response"])
+    finally:
+        plt.close("all")
+
+
+def test_combine_words_keeps_a_word_that_fits_or_has_no_hyphen(graph):
+    """
+    Test that a word that fits a line is left whole and a word too long with no hyphen is still dropped.
+
+    Args:
+        graph: The graph object whose labels are combined.
+    """
+    _, ax = plt.subplots()
+    try:
+        labeler = Labels(graph=graph, ax=ax)
+
+        combined = labeler._combine_words(["fits-ok", "gluconeogenesis"], 12, 4)
+
+        assert combined == "fits-ok"
+    finally:
+        plt.close("all")
+
+
+def test_combine_words_keeps_long_words_when_no_word_fits_a_line(graph):
+    """
+    Test that words all longer than a line take a line each instead of leaving an empty label.
+
+    Args:
+        graph: The graph object whose labels are combined.
+    """
+    _, ax = plt.subplots()
+    try:
+        labeler = Labels(graph=graph, ax=ax)
+        words = ["mitochondrial", "transcription", "gluconeogenesis"]
+
+        assert labeler._combine_words(words, 12, 2) == TERM_DELIMITER.join(words[:2])
+        assert labeler._combine_words([], 12, 2) == ""
+    finally:
+        plt.close("all")
 
 
 def test_plot_sublabel(risk_obj, graph):
@@ -521,6 +758,7 @@ def test_plot_title_with_custom_params(
         plt.close("all")
 
 
+@pytest.mark.parametrize("kind", ["circle", "fitted"])
 @pytest.mark.parametrize(
     "color, outline_alpha, fill_alpha, scale, linestyle, linewidth, center_offset_x, center_offset_y",
     [
@@ -556,9 +794,10 @@ def test_plot_title_with_custom_params(
         ),  # Test case 3
     ],
 )
-def test_plot_circle_perimeter_with_custom_params(
+def test_plot_perimeter_with_custom_params(
     risk_obj,
     graph,
+    kind,
     color,
     outline_alpha,
     fill_alpha,
@@ -569,11 +808,12 @@ def test_plot_circle_perimeter_with_custom_params(
     center_offset_y,
 ):
     """
-    Test plot_circle_perimeter with different color, alpha, and style parameters.
+    Test plot_perimeter with different color, alpha, and style parameters.
 
     Args:
         risk_obj: The RISK object instance used for plotting.
         graph: The graph object to be plotted.
+        kind: The shape of the perimeter.
         color: The color parameter for the perimeter.
         outline_alpha: The transparency of the perimeter (outline).
         fill_alpha: The transparency of the circle's fill.
@@ -585,86 +825,14 @@ def test_plot_circle_perimeter_with_custom_params(
     """
     plotter = initialize_plotter(risk_obj, graph)
     try:
-        plotter.plot_circle_perimeter(
+        plotter.plot_perimeter(
+            kind=kind,
             scale=scale,
             center_offset_x=center_offset_x,
             center_offset_y=center_offset_y,
             linestyle=linestyle,
             linewidth=linewidth,
             color=color,
-            outline_alpha=outline_alpha,
-            fill_alpha=fill_alpha,
-        )
-    finally:
-        plt.close("all")
-
-
-@pytest.mark.parametrize(
-    "scale, levels, bandwidth, grid_size, color, linestyle, linewidth, outline_alpha, fill_alpha",
-    [
-        (
-            1.0,
-            3,
-            0.8,
-            250,
-            "black",
-            "solid",
-            1.5,
-            None,
-            None,
-        ),  # Test case 1
-        (
-            1.1,
-            5,
-            1.0,
-            300,
-            (0.5, 0.8, 1.0),
-            "dashed",
-            2.0,
-            1.0,
-            0.5,
-        ),  # Test case 2
-    ],
-)
-def test_plot_contour_perimeter_with_custom_params(
-    risk_obj,
-    graph,
-    scale,
-    levels,
-    bandwidth,
-    grid_size,
-    color,
-    linestyle,
-    linewidth,
-    outline_alpha,
-    fill_alpha,
-):
-    """
-    Test plot_contour_perimeter with different contour and alpha parameters.
-
-    Args:
-        risk_obj: The RISK object instance used for plotting.
-        graph: The graph object to be plotted.
-        scale: Scaling factor for the contour size.
-        levels: Number of contour levels.
-        bandwidth: Bandwidth for the KDE smoothing.
-        grid_size: Grid size for the KDE computation.
-        color: Color of the contour perimeter.
-        linestyle: Line style of the contour.
-        linewidth: Line width of the contour perimeter.
-        outline_alpha: Transparency of the contour outline.
-        fill_alpha: Transparency of the contour fill.
-    """
-    plotter = initialize_plotter(risk_obj, graph)
-    try:
-        plotter.plot_contour_perimeter(
-            scale=scale,
-            levels=levels,
-            bandwidth=bandwidth,
-            grid_size=grid_size,
-            color=color,
-            linestyle=linestyle,
-            linewidth=linewidth,
             outline_alpha=outline_alpha,
             fill_alpha=fill_alpha,
         )
@@ -1985,6 +2153,33 @@ def test_validate_and_update_domain_ids_to_labels_preserves_term_delimiter(graph
         plt.close("all")
 
 
+def test_min_chars_per_line_applies_without_words_to_omit(graph):
+    """
+    Test that min_chars_per_line drops short words even when no words_to_omit are given.
+
+    Args:
+        graph: The graph object used to initialize the Labels instance.
+    """
+    domain_id = next(iter(graph.domain_id_to_domain_terms_map))
+    saved = graph.domain_id_to_domain_terms_map[domain_id]
+    graph.domain_id_to_domain_terms_map[domain_id] = "ab abcdef abcd"
+    _, ax = plt.subplots()
+    labeler = Labels(graph=graph, ax=ax)
+
+    try:
+        processed = labeler._process_terms(
+            domain_id=domain_id,
+            words_to_omit=None,
+            max_label_lines=int(1e6),
+            min_chars_per_line=4,
+            max_chars_per_line=int(1e6),
+        )
+        assert "ab " not in f"{processed} " and "abcdef" in processed and "abcd" in processed
+    finally:
+        graph.domain_id_to_domain_terms_map[domain_id] = saved
+        plt.close("all")
+
+
 def test_apply_str_transformation_upper(graph):
     """
     Test that _apply_str_transformation converts each label string to uppercase.
@@ -2019,3 +2214,59 @@ def test_apply_str_transformation_deduplicates_after_transform(graph):
         assert result == ["ALPHA"]
     finally:
         plt.close("all")
+
+
+def test_get_annotated_node_colors_and_sizes_skip_pruned_nodes(risk_obj, graph):
+    """
+    Test that nodes pruned from display are drawn as non-significant.
+
+    Args:
+        risk_obj: The RISK object instance used for plotting.
+        graph: The graph object built with a display prune threshold.
+    """
+    plotter = initialize_plotter(risk_obj, graph)
+    try:
+        colors = plotter.get_annotated_node_colors(nonsignificant_color="white")
+        sizes = plotter.get_annotated_node_sizes(significant_size=50, nonsignificant_size=25)
+
+        assert graph.pruned_node_ids
+        assert np.all(colors[graph.pruned_node_ids, :3] == 1.0)
+        assert np.all(sizes[graph.pruned_node_ids] == 25)
+    finally:
+        plt.close("all")
+
+
+def test_plot_with_fully_pruned_domain_skips_it(risk_obj, graph):
+    """
+    Test that a domain whose nodes are all pruned from display is not drawn or labeled.
+
+    Args:
+        risk_obj: The RISK object instance used for plotting.
+        graph: The graph object built with a display prune threshold.
+    """
+    hidden_domain_id = next(iter(graph.domain_id_to_node_ids_map))
+    hidden_graph = copy.copy(graph)
+    hidden_graph.pruned_node_ids = list(graph.domain_id_to_node_ids_map[hidden_domain_id])
+    plotter = initialize_plotter(risk_obj, hidden_graph)
+    try:
+        plotter.plot_contours()
+        plotter.plot_labels(ids_to_keep=[hidden_domain_id], overlay_ids=True)
+        drawn_text = {text.get_text() for text in plotter.ax.texts}
+
+        assert hidden_domain_id not in hidden_graph.domain_id_to_displayed_node_ids_map
+        assert str(hidden_domain_id) not in drawn_text
+    finally:
+        plt.close("all")
+
+
+def perimeter_bounds(vertices):
+    """
+    Return the bounding box of polygon vertices.
+
+    Args:
+        vertices: Array of polygon vertices (x, y).
+
+    Returns:
+        tuple: (x_min, y_min, x_max, y_max).
+    """
+    return (*vertices.min(axis=0), *vertices.max(axis=0))

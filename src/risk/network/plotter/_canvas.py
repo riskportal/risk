@@ -11,7 +11,7 @@ import numpy as np
 from ...log import params
 from ..graph import Graph
 from ._utils.colors import to_rgba
-from ._utils.layout import calculate_bounding_box
+from ._utils.layout import calculate_bounding_box, calculate_fitted_perimeter
 
 
 class Canvas:
@@ -113,8 +113,9 @@ class Canvas:
                 color=subtitle_color,
             )
 
-    def plot_circle_perimeter(
+    def plot_perimeter(
         self,
+        kind: str = "circle",
         scale: float = 1.0,
         center_offset_x: float = 0.0,
         center_offset_y: float = 0.0,
@@ -125,25 +126,31 @@ class Canvas:
         fill_alpha: Union[float, None] = 0.0,
     ) -> None:
         """
-        Plot a circle around the network graph to represent the network perimeter.
+        Plot a border around the network graph to represent the network perimeter.
 
         Args:
-            scale (float, optional): Scaling factor for the perimeter diameter. Defaults to 1.0.
+            kind (str, optional): Shape of the perimeter. "circle" is a circle around the network; "fitted" is the
+                convex hull of the nodes, grown slightly and rounded, which follows a network that is not round.
+                Defaults to "circle".
+            scale (float, optional): Scaling factor for the perimeter size. Defaults to 1.0.
             center_offset_x (float, optional): Horizontal offset as a fraction of the diameter.
-                Negative values shift the center left, positive values shift it right. Defaults to 0.0.
+                Negative values shift the perimeter left, positive values shift it right. Defaults to 0.0.
             center_offset_y (float, optional): Vertical offset as a fraction of the diameter.
-                Negative values shift the center down, positive values shift it up. Defaults to 0.0.
-            linestyle (str, optional): Line style for the network perimeter circle (e.g., dashed, solid). Defaults to "dashed".
-            linewidth (float, optional): Width of the circle's outline. Defaults to 1.5.
-            color (str, List, Tuple, or np.ndarray, optional): Color of the network perimeter circle. Defaults to "black".
-            outline_alpha (float, None, optional): Transparency level of the circle outline. If provided, it overrides any existing alpha
+                Negative values shift the perimeter down, positive values shift it up. Defaults to 0.0.
+            linestyle (str, optional): Line style for the perimeter (e.g., dashed, solid). Defaults to "dashed".
+            linewidth (float, optional): Width of the perimeter's outline. Defaults to 1.5.
+            color (str, List, Tuple, or np.ndarray, optional): Color of the perimeter. Defaults to "black".
+            outline_alpha (float, None, optional): Transparency level of the outline. If provided, it overrides any existing alpha
                 values found in color. Defaults to 1.0.
-            fill_alpha (float, None, optional): Transparency level of the circle fill. If provided, it overrides any existing alpha values
+            fill_alpha (float, None, optional): Transparency level of the fill. If provided, it overrides any existing alpha values
                 found in color. Defaults to 0.0.
+
+        Raises:
+            ValueError: If `kind` is not "circle" or "fitted".
         """
-        # Log the circle perimeter plotting parameters
+        # Log the perimeter plotting parameters
         params.log_plotter(
-            perimeter_type="circle",
+            perimeter_kind=kind,
             perimeter_scale=scale,
             perimeter_center_offset_x=center_offset_x,
             perimeter_center_offset_y=center_offset_y,
@@ -155,6 +162,9 @@ class Canvas:
             perimeter_outline_alpha=outline_alpha,
             perimeter_fill_alpha=fill_alpha,
         )
+        # Validate kind before any drawing
+        if kind not in ("circle", "fitted"):
+            raise ValueError(f"Invalid kind '{kind}'. Allowed values are 'circle' or 'fitted'.")
 
         # Extract node coordinates from the network graph
         node_coordinates = self.graph.node_coordinates
@@ -164,94 +174,21 @@ class Canvas:
         adjusted_center = self._calculate_adjusted_center(
             center, radius, center_offset_x, center_offset_y
         )
-        # Scale the radius by the scale factor
-        scaled_radius = radius * scale
+        # Convert color to RGBA - the outline and the fill take their own alpha
+        outline_color_rgba = to_rgba(color=color, alpha=outline_alpha, num_repeats=1)
+        fill_color_rgba = to_rgba(color=color, alpha=fill_alpha, num_repeats=1)
+        style = {"linestyle": linestyle, "linewidth": linewidth, "color": outline_color_rgba}
 
-        # Convert color to RGBA using the to_rgba helper function - use outline_alpha for the perimeter
-        outline_color_rgba = to_rgba(
-            color=color, alpha=outline_alpha, num_repeats=1
-        )  # num_repeats=1 for a single color
-        fill_color_rgba = to_rgba(
-            color=color, alpha=fill_alpha, num_repeats=1
-        )  # num_repeats=1 for a single color
-
-        # Draw a circle to represent the network perimeter
-        circle = plt.Circle(
-            adjusted_center,
-            scaled_radius,
-            linestyle=linestyle,
-            linewidth=linewidth,
-            color=outline_color_rgba,
-        )
+        if kind == "circle":
+            perimeter = plt.Circle(adjusted_center, radius * scale, **style)
+        else:
+            # Scale the fitted perimeter about the network's center, then move it with the offsets
+            fitted = calculate_fitted_perimeter(node_coordinates)
+            vertices = np.asarray(adjusted_center) + (fitted - np.asarray(center)) * scale
+            perimeter = plt.Polygon(vertices, closed=True, **style)
         # Set the transparency of the fill if applicable
-        circle.set_facecolor(
-            to_rgba(color=fill_color_rgba, num_repeats=1)
-        )  # num_repeats=1 for a single color
-
-        self.ax.add_artist(circle)
-
-    def plot_contour_perimeter(
-        self,
-        scale: float = 1.0,
-        levels: int = 3,
-        bandwidth: float = 0.8,
-        grid_size: int = 250,
-        color: Union[str, List, Tuple, np.ndarray] = "black",
-        linestyle: str = "solid",
-        linewidth: float = 1.5,
-        outline_alpha: Union[float, None] = 1.0,
-        fill_alpha: Union[float, None] = 0.0,
-    ) -> None:
-        """
-        Plot a KDE-based contour around the network graph to represent the network perimeter.
-
-        Args:
-            scale (float, optional): Scaling factor for the perimeter size. Defaults to 1.0.
-            levels (int, optional): Number of contour levels. Defaults to 3.
-            bandwidth (float, optional): Bandwidth for the KDE. Controls smoothness. Defaults to 0.8.
-            grid_size (int, optional): Grid resolution for the KDE. Higher values yield finer contours. Defaults to 250.
-            color (str, List, Tuple, or np.ndarray, optional): Color of the network perimeter contour. Defaults to "black".
-            linestyle (str, optional): Line style for the network perimeter contour (e.g., dashed, solid). Defaults to "solid".
-            linewidth (float, optional): Width of the contour's outline. Defaults to 1.5.
-            outline_alpha (float, None, optional): Transparency level of the contour outline. If provided, it overrides any existing
-                alpha values found in color. Defaults to 1.0.
-            fill_alpha (float, None, optional): Transparency level of the contour fill. If provided, it overrides any existing alpha
-                values found in color. Defaults to 0.0.
-        """
-        # Log the contour perimeter plotting parameters
-        params.log_plotter(
-            perimeter_type="contour",
-            perimeter_scale=scale,
-            perimeter_levels=levels,
-            perimeter_bandwidth=bandwidth,
-            perimeter_grid_size=grid_size,
-            perimeter_linestyle=linestyle,
-            perimeter_linewidth=linewidth,
-            perimeter_color=("custom" if isinstance(color, (list, tuple, np.ndarray)) else color),
-            perimeter_outline_alpha=outline_alpha,
-            perimeter_fill_alpha=fill_alpha,
-        )
-
-        # Convert color to RGBA using outline_alpha for the line (outline)
-        outline_color_rgba = to_rgba(color=color, num_repeats=1)  # num_repeats=1 for a single color
-        # Extract node coordinates from the network graph
-        node_coordinates = self.graph.node_coordinates
-        # Scale the node coordinates if needed
-        scaled_coordinates = node_coordinates * scale
-        # Use the existing _draw_kde_contour method
-        # NOTE: This is a technical debt that should be refactored in the future - only works when inherited by Plotter
-        self._draw_kde_contour(
-            ax=self.ax,
-            pos=scaled_coordinates,
-            nodes=list(range(len(node_coordinates))),  # All nodes are included
-            levels=levels,
-            bandwidth=bandwidth,
-            grid_size=grid_size,
-            color=outline_color_rgba,
-            linestyle=linestyle,
-            linewidth=linewidth,
-            fill_alpha=fill_alpha,
-        )
+        perimeter.set_facecolor(to_rgba(color=fill_color_rgba, num_repeats=1))
+        self.ax.add_artist(perimeter)
 
     def _calculate_adjusted_center(
         self,

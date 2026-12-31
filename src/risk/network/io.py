@@ -7,7 +7,7 @@ import copy
 import json
 import os
 import pickle
-import shutil
+import tempfile
 import zipfile
 from collections import defaultdict
 from xml.dom import minidom
@@ -254,11 +254,8 @@ class NetworkIO:
         params.log_network(filetype=filetype, filepath=str(filepath))
         self._log_loading_network(filetype, filepath=filepath)
 
-        cys_files = []
-        tmp_dir = ".tmp_cytoscape"
-        # Extract the Cytoscape bundle into a throwaway directory so intermediate files never linger.
-        try:
-            os.makedirs(tmp_dir, exist_ok=True)
+        # Each load extracts into its own throwaway directory, so parallel loads cannot collide
+        with tempfile.TemporaryDirectory() as tmp_dir:
             # Cytoscape bundles node layout and attribute tables together; unpack once for reuse below.
             with zipfile.ZipFile(filepath, "r") as zip_ref:
                 cys_files = zip_ref.namelist()
@@ -309,10 +306,6 @@ class NetworkIO:
                 )
 
             return self._initialize_graph(G)
-
-        finally:
-            if os.path.exists(tmp_dir):
-                shutil.rmtree(tmp_dir)
 
     def _select_cytoscape_view_file(
         self,
@@ -649,6 +642,8 @@ class NetworkIO:
         Returns:
             nx.Graph: The processed and validated graph.
         """
+        if G.number_of_edges() == 0:
+            raise ValueError("The network has no edges.")
         self._validate_nodes(G)
         self._assign_edge_weights(G)
         self._assign_edge_lengths(G)
