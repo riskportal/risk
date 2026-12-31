@@ -103,16 +103,18 @@ def compute_chi2_test(
     annotation_sums = np.asarray(annotation_sums).reshape(1, -1)  # Ensure row vector shape
 
     # Observed values: number of annotated nodes in each cluster
-    observed = clusters.T @ annotation  # Shape: (clusters, annotation)
+    observed = (clusters.T @ annotation).toarray()  # Shape: (clusters, annotation)
     # Expected values under the null
     expected = (cluster_sums @ annotation_sums) / background_population
     # Chi-squared statistic: sum((observed - expected)^2 / expected)
     with np.errstate(divide="ignore", invalid="ignore"):  # Handle divide-by-zero
         chi2_stat = np.where(expected > 0, np.power(observed - expected, 2) / expected, 0)
 
-    # Compute p-values for enrichment (upper tail) and depletion (lower tail)
-    enrichment_pvals = chi2.sf(chi2_stat, df=1)  # Survival function for upper tail
-    depletion_pvals = chi2.cdf(chi2_stat, df=1)  # Cumulative distribution for lower tail
+    # The statistic ignores direction, so each tail takes half the p-value on its own side of the
+    # expected count and the complement on the other
+    half_pvals = chi2.sf(chi2_stat, df=1) / 2
+    enrichment_pvals = np.where(observed > expected, half_pvals, 1 - half_pvals)
+    depletion_pvals = np.where(observed < expected, half_pvals, 1 - half_pvals)
 
     return {"depletion_pvals": depletion_pvals, "enrichment_pvals": enrichment_pvals}
 

@@ -9,6 +9,9 @@ import sys
 import networkx as nx
 import numpy as np
 import pytest
+from scipy.sparse import block_diag, csr_matrix
+
+from risk.stats._stats import compute_chi2_test, compute_hypergeom_test
 
 
 @pytest.mark.parametrize("null_distribution", ["network", "annotation"])
@@ -412,3 +415,24 @@ def test_run_permutation_pvalues_count_the_observed_score(
         assert np.allclose(counts_plus_one, np.round(counts_plus_one))
         assert pvals.min() >= 1 / (num_permutations + 1) - 1e-12
         assert pvals.max() <= 1.0
+
+
+@pytest.mark.parametrize("compute_test", [compute_chi2_test, compute_hypergeom_test])
+def test_enrichment_and_depletion_follow_the_direction_of_the_difference(compute_test):
+    """
+    Test that a term missing from a cluster reads as depleted, never as enriched.
+
+    Args:
+        compute_test: The statistical test function under test.
+    """
+    clusters = csr_matrix(block_diag([np.ones((50, 50)), np.ones((50, 50))]))
+    annotation = np.zeros((100, 2))
+    annotation[50:90, 0] = 1  # absent from the first cluster
+    annotation[np.r_[0:20, 50:70], 1] = 1  # spread evenly over both
+
+    results = compute_test(clusters, csr_matrix(annotation))
+
+    assert results["depletion_pvals"][0, 0] < 0.001
+    assert results["enrichment_pvals"][0, 0] > 0.99
+    assert results["depletion_pvals"][0, 1] >= 0.5
+    assert results["enrichment_pvals"][0, 1] >= 0.5
