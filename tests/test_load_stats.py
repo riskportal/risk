@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from scipy.sparse import block_diag, csr_matrix
 
-from risk.stats._stats import compute_chi2_test, compute_hypergeom_test
+from risk.stats._stats import compute_binom_test, compute_chi2_test, compute_hypergeom_test
 
 
 @pytest.mark.parametrize("null_distribution", ["network", "annotation"])
@@ -436,3 +436,17 @@ def test_enrichment_and_depletion_follow_the_direction_of_the_difference(compute
     assert results["enrichment_pvals"][0, 0] > 0.99
     assert results["depletion_pvals"][0, 1] >= 0.5
     assert results["enrichment_pvals"][0, 1] >= 0.5
+
+
+def test_binom_annotation_null_counts_annotated_nodes():
+    """
+    Test that the annotation null takes probabilities and cluster sizes over annotated nodes.
+    """
+    clusters = csr_matrix(block_diag([np.ones((50, 50)), np.ones((50, 50))]))
+    annotation = np.zeros((100, 30))
+    annotation[np.r_[0:5, 50:55], :] = 1  # thirty terms on the same ten nodes
+
+    results = compute_binom_test(clusters, csr_matrix(annotation), null_distribution="annotation")
+
+    # Every annotated node carries every term, so no cluster can be enriched
+    assert np.allclose(results["enrichment_pvals"], 1.0)
