@@ -524,3 +524,22 @@ def test_load_annotation_dict_counts_a_repeated_member_once(risk_obj, dummy_netw
 
     assert annotation["ordered_annotation"] == ("pair",)
     assert annotation["matrix"].max() == 1
+
+
+def test_load_annotation_csv_ignores_spaces_and_empty_cells(risk_obj, dummy_network, tmp_path):
+    """
+    Test that spaces around members are ignored and a term with an empty cell is skipped.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network the annotation is matched to.
+        tmp_path: Temporary directory for the annotation file.
+    """
+    first, second = [data["label"] for _, data in dummy_network.nodes(data=True)][:2]
+    filepath = tmp_path / "annotation.csv"
+    filepath.write_text(f"label,nodes\nspaced, {first} ; {second};\nempty,\n")
+
+    annotation = risk_obj.load_annotation_csv(network=dummy_network, filepath=str(filepath))
+
+    assert annotation["ordered_annotation"] == ("spaced",)
+    assert annotation["matrix"].sum() == 2

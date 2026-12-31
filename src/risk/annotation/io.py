@@ -101,11 +101,9 @@ class AnnotationAPI:
         )
         self._log_loading_annotation(filetype, filepath=filepath)
 
-        annotation = pd.read_excel(filepath, sheet_name=sheet_name)
+        annotation = pd.read_excel(filepath, sheet_name=sheet_name, dtype={nodes_colname: str})
         # Normalise delimited node strings (e.g. "gene1;gene2") before matrix construction.
-        annotation[nodes_colname] = annotation[nodes_colname].apply(
-            lambda x: x.split(nodes_delimiter)
-        )
+        annotation[nodes_colname] = self._split_members(annotation[nodes_colname], nodes_delimiter)
         annotation_input = annotation.set_index(label_colname)[nodes_colname].to_dict()
 
         return load_annotation(network, annotation_input, min_nodes_per_term, max_nodes_per_term)
@@ -258,13 +256,26 @@ class AnnotationAPI:
         Returns:
             Dict[str, Any]: A dictionary where each label is paired with its respective list of nodes.
         """
-        annotation = pd.read_csv(filepath, delimiter=delimiter)
+        annotation = pd.read_csv(filepath, delimiter=delimiter, dtype={nodes_colname: str})
         # Split multi-valued cells into lists so sparse matrix conversion sees iterable members.
-        annotation[nodes_colname] = annotation[nodes_colname].apply(
-            lambda x: x.split(nodes_delimiter)
-        )
+        annotation[nodes_colname] = self._split_members(annotation[nodes_colname], nodes_delimiter)
         label_node_dict = annotation.set_index(label_colname)[nodes_colname].to_dict()
         return label_node_dict
+
+    def _split_members(self, cells: pd.Series, delimiter: str) -> pd.Series:
+        """
+        Split each cell into its member labels, ignoring surrounding spaces and empty entries.
+
+        Args:
+            cells (pd.Series): Delimited member strings, one cell per term.
+            delimiter (str): Delimiter between members.
+
+        Returns:
+            pd.Series: A list of member labels per term, empty for an empty cell.
+        """
+        return cells.fillna("").apply(
+            lambda cell: [member.strip() for member in cell.split(delimiter) if member.strip()]
+        )
 
     def _log_loading_annotation(self, filetype: str, filepath: str = "") -> None:
         """
