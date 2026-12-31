@@ -82,9 +82,10 @@ def load_annotation(
     num_nodes = len(node_to_idx)
     num_annotation = len(annotation_to_idx)
     # Convert to a sparse matrix and set the data type to uint8 for binary representation
-    annotation_pivot = (
-        coo_matrix((data, (row, col)), shape=(num_nodes, num_annotation)).tocsr().astype(np.uint8)
-    )
+    annotation_pivot = coo_matrix((data, (row, col)), shape=(num_nodes, num_annotation)).tocsr()
+    # A node listed twice in a term is still one member
+    annotation_pivot.data[:] = 1
+    annotation_pivot = annotation_pivot.astype(np.uint8)
     # Step 3: Filter out annotations with too few or too many nodes
     term_sizes = np.asarray(annotation_pivot.sum(axis=0)).ravel()
     valid_annotation = term_sizes >= min_nodes_per_term
