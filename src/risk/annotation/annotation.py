@@ -42,8 +42,8 @@ initialize_nltk()
 def load_annotation(
     network: nx.Graph,
     annotation_input: Dict[str, Any],
-    min_nodes_per_term: int = 1,
-    max_nodes_per_term: int = 10_000,
+    min_nodes_per_term: int = 2,
+    max_nodes_per_term: Union[int, None] = None,
 ) -> Dict[str, Any]:
     """
     Convert annotation input to a sparse matrix and reindex based on the network's node labels.
@@ -52,9 +52,9 @@ def load_annotation(
         network (nx.Graph): The network graph.
         annotation_input (Dict[str, Any]): An annotation dictionary.
         min_nodes_per_term (int, optional): The minimum number of network nodes required for each annotation
-            term to be included. Defaults to 1.
-        max_nodes_per_term (int, optional): The maximum number of network nodes allowed for each annotation
-            term. Defaults to 10_000.
+            term to be included. Defaults to 2.
+        max_nodes_per_term (int, None, optional): The maximum number of network nodes allowed for each annotation
+            term. Defaults to None (no limit).
 
     Returns:
         Dict[str, Any]: A dictionary containing ordered nodes, ordered annotations, and the sparse binary annotations
@@ -86,23 +86,19 @@ def load_annotation(
         coo_matrix((data, (row, col)), shape=(num_nodes, num_annotation)).tocsr().astype(np.uint8)
     )
     # Step 3: Filter out annotations with too few or too many nodes
-    valid_annotation = np.array(
-        [
-            annotation_pivot[:, i].sum() >= min_nodes_per_term
-            and annotation_pivot[:, i].sum() <= max_nodes_per_term
-            for i in range(num_annotation)
-        ]
-    )
+    term_sizes = np.asarray(annotation_pivot.sum(axis=0)).ravel()
+    valid_annotation = term_sizes >= min_nodes_per_term
+    if max_nodes_per_term is not None:
+        valid_annotation &= term_sizes <= max_nodes_per_term
     annotation_pivot = annotation_pivot[:, valid_annotation]
-    # Step 4: Raise errors for empty matrices
+    # Step 4: Raise an error when no term is left
     if annotation_pivot.nnz == 0:
-        raise ValueError("No terms found in the annotation file for the nodes in the network.")
-
-    num_remaining_annotation = annotation_pivot.shape[1]
-    if num_remaining_annotation == 0:
         raise ValueError(
-            f"No annotation terms found with at least {min_nodes_per_term} nodes and at most {max_nodes_per_term} nodes."
+            "No terms found in the annotation file for the nodes in the network. "
+            f"Check that node labels match and that terms have at least {min_nodes_per_term} nodes"
+            + ("." if max_nodes_per_term is None else f" and at most {max_nodes_per_term}.")
         )
+    num_remaining_annotation = annotation_pivot.shape[1]
 
     # Step 5: Extract ordered nodes and annotations
     ordered_nodes = tuple(node_label_order)

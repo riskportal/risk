@@ -4,7 +4,7 @@ risk/annotation/io
 """
 
 import json
-from typing import Any, Dict
+from typing import Any, Dict, Union
 
 import networkx as nx
 import pandas as pd
@@ -26,8 +26,8 @@ class AnnotationAPI:
         self,
         network: nx.Graph,
         filepath: str,
-        min_nodes_per_term: int = 1,
-        max_nodes_per_term: int = 10_000,
+        min_nodes_per_term: int = 2,
+        max_nodes_per_term: Union[int, None] = None,
     ) -> Dict[str, Any]:
         """
         Load annotation from a JSON file and return the standardized annotation mapping.
@@ -36,9 +36,9 @@ class AnnotationAPI:
             network (nx.Graph): Graph whose node labels define valid annotation members.
             filepath (str): Path to the JSON annotation file.
             min_nodes_per_term (int, optional): Minimum number of network nodes required for each
-                annotation term. Defaults to 1.
-            max_nodes_per_term (int, optional): Maximum number of network nodes allowed for each
-                annotation term. Defaults to 10_000.
+                annotation term. Defaults to 2.
+            max_nodes_per_term (int, None, optional): Maximum number of network nodes allowed for each
+                annotation term. Defaults to None (no limit).
 
         Returns:
             Dict[str, Any]: Mapping with `ordered_nodes`, `ordered_annotation`, and a sparse matrix.
@@ -70,8 +70,8 @@ class AnnotationAPI:
         nodes_colname: str = "nodes",
         sheet_name: str = "Sheet1",
         nodes_delimiter: str = ";",
-        min_nodes_per_term: int = 1,
-        max_nodes_per_term: int = 10_000,
+        min_nodes_per_term: int = 2,
+        max_nodes_per_term: Union[int, None] = None,
     ) -> Dict[str, Any]:
         """
         Load annotation from an Excel file and return the standardized annotation mapping.
@@ -84,9 +84,9 @@ class AnnotationAPI:
             sheet_name (str, optional): The name of the Excel sheet to load (default is 'Sheet1').
             nodes_delimiter (str, optional): Delimiter used to separate multiple nodes within the nodes column (default is ';').
             min_nodes_per_term (int, optional): The minimum number of network nodes required for each annotation
-                term to be included. Defaults to 1.
-            max_nodes_per_term (int, optional): The maximum number of network nodes allowed for each annotation
-                term to be included. Defaults to 10_000.
+                term to be included. Defaults to 2.
+            max_nodes_per_term (int, None, optional): The maximum number of network nodes allowed for each annotation
+                term to be included. Defaults to None (no limit).
 
         Returns:
             Dict[str, Any]: A dictionary with keys 'ordered_nodes', 'ordered_annotation', and 'matrix'.
@@ -117,8 +117,8 @@ class AnnotationAPI:
         label_colname: str = "label",
         nodes_colname: str = "nodes",
         nodes_delimiter: str = ";",
-        min_nodes_per_term: int = 1,
-        max_nodes_per_term: int = 10_000,
+        min_nodes_per_term: int = 2,
+        max_nodes_per_term: Union[int, None] = None,
     ) -> Dict[str, Any]:
         """
         Load annotation from a CSV file and return the standardized annotation mapping.
@@ -130,9 +130,9 @@ class AnnotationAPI:
             nodes_colname (str): Name of the column containing the nodes associated with each label.
             nodes_delimiter (str, optional): Delimiter used to separate multiple nodes within the nodes column (default is ';').
             min_nodes_per_term (int, optional): The minimum number of network nodes required for each annotation
-                term to be included. Defaults to 1.
-            max_nodes_per_term (int, optional): The maximum number of network nodes allowed for each annotation
-                term to be included. Defaults to 10_000.
+                term to be included. Defaults to 2.
+            max_nodes_per_term (int, None, optional): The maximum number of network nodes allowed for each annotation
+                term to be included. Defaults to None (no limit).
 
         Returns:
             Dict[str, Any]: A dictionary with keys 'ordered_nodes', 'ordered_annotation', and 'matrix'.
@@ -160,8 +160,8 @@ class AnnotationAPI:
         label_colname: str = "label",
         nodes_colname: str = "nodes",
         nodes_delimiter: str = ";",
-        min_nodes_per_term: int = 1,
-        max_nodes_per_term: int = 10_000,
+        min_nodes_per_term: int = 2,
+        max_nodes_per_term: Union[int, None] = None,
     ) -> Dict[str, Any]:
         """
         Load annotation from a TSV file and return the standardized annotation mapping.
@@ -173,9 +173,9 @@ class AnnotationAPI:
             nodes_colname (str): Name of the column containing the nodes associated with each label.
             nodes_delimiter (str, optional): Delimiter used to separate multiple nodes within the nodes column (default is ';').
             min_nodes_per_term (int, optional): The minimum number of network nodes required for each annotation
-                term to be included. Defaults to 1.
-            max_nodes_per_term (int, optional): The maximum number of network nodes allowed for each annotation
-                term to be included. Defaults to 10_000.
+                term to be included. Defaults to 2.
+            max_nodes_per_term (int, None, optional): The maximum number of network nodes allowed for each annotation
+                term to be included. Defaults to None (no limit).
 
         Returns:
             Dict[str, Any]: A dictionary with keys 'ordered_nodes', 'ordered_annotation', and 'matrix'.
@@ -200,8 +200,8 @@ class AnnotationAPI:
         self,
         network: nx.Graph,
         content: Dict[str, Any],
-        min_nodes_per_term: int = 1,
-        max_nodes_per_term: int = 10_000,
+        min_nodes_per_term: int = 2,
+        max_nodes_per_term: Union[int, None] = None,
     ) -> Dict[str, Any]:
         """
         Load annotation from an in-memory dictionary and return the standardized annotation mapping.
@@ -210,9 +210,9 @@ class AnnotationAPI:
             network (NetworkX graph): The network to which the annotation is related.
             content (Dict[str, Any]): The annotation dictionary to load.
             min_nodes_per_term (int, optional): The minimum number of network nodes required for each annotation
-                term to be included. Defaults to 1.
-            max_nodes_per_term (int, optional): The maximum number of network nodes allowed for each annotation
-                term to be included. Defaults to 10_000.
+                term to be included. Defaults to 2.
+            max_nodes_per_term (int, None, optional): The maximum number of network nodes allowed for each annotation
+                term to be included. Defaults to None (no limit).
 
         Returns:
             Dict[str, Any]: A dictionary with keys 'ordered_nodes', 'ordered_annotation', and 'matrix'.
