@@ -15,11 +15,20 @@ _RISK: a next-generation tool for biological network annotation and visualizatio
 <br>
 _Bioinformatics_. https://doi.org/10.1093/bioinformatics/btaf669
 
+## Web App
+
+Explore your data in the [RISK web app](https://risk.funcscape.org)
+without installing Python. Data are processed locally in your browser.
+
+[![RISK Web showing a network with enriched domains and term labels](https://raw.githubusercontent.com/riskportal/risk/main/assets/risk_web.webp)](https://risk.funcscape.org)
+<br>
+Yeast genetic interaction network (Costanzo _et al_., 2016).
+
 ## Documentation and Tutorial
 
 - **Full Documentation**: [riskportal.github.io/risk-docs](https://riskportal.github.io/risk-docs)
 - **Figure Gallery**: [riskportal.github.io/risk-docs/figure-gallery](https://riskportal.github.io/risk-docs/figure-gallery/)
-- **Try in Browser (Binder)**:
+- **Notebook Tutorials (Binder)**:
   - Quickstart: [![Launch Quickstart in Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/riskportal/risk-docs/HEAD?filepath=notebooks/quickstart.ipynb)
   - Advanced Quickstart: [![Launch Advanced Quickstart in Binder](https://mybinder.org/badge_logo.svg)](https://mybinder.org/v2/gh/riskportal/risk-docs/HEAD?filepath=notebooks/quickstart_advanced.ipynb)
 - **Documentation Repository**: [github.com/riskportal/risk-docs](https://github.com/riskportal/risk-docs)
