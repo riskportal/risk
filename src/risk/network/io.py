@@ -620,17 +620,15 @@ class NetworkIO:
             edge_data = edge["data"]
             source = edge_data.get(f"{source_label}_original", edge_data.get(source_label))
             target = edge_data.get(f"{target_label}_original", edge_data.get(target_label))
+            for endpoint in (source, target):
+                if endpoint not in node_x_positions:
+                    raise ValueError(f"Undefined node ID '{endpoint}' in a Cytoscape JSON edge.")
             G.add_edge(source, target)
-
-            if source not in G:
-                G.add_node(source)
-            if target not in G:
-                G.add_node(target)
 
         for node in G.nodes():
             G.nodes[node]["label"] = node
-            G.nodes[node]["x"] = node_x_positions.get(node, 0)
-            G.nodes[node]["y"] = node_y_positions.get(node, 0)
+            G.nodes[node]["x"] = node_x_positions[node]
+            G.nodes[node]["y"] = node_y_positions[node]
 
         return self._initialize_graph(G)
 

@@ -107,23 +107,33 @@ def test_load_network_cyjs(risk_obj, data_path):
     assert len(network.edges) > 0  # Check that the network has edges
 
 
-def test_load_network_cyjs_rejects_duplicate_node_ids(risk_obj, tmp_path):
+@pytest.mark.parametrize(
+    "labels, error",
+    [
+        (["A", "B", "A"], "Duplicate node ID 'A'"),
+        (["A", "C"], "Undefined node ID 'B'"),
+        (["B", "C"], "Undefined node ID 'A'"),
+    ],
+)
+def test_load_network_cyjs_rejects_invalid_node_ids(risk_obj, tmp_path, labels, error):
     """
-    Test that a second position for the same Cytoscape node ID is refused.
+    Test that each endpoint of a Cytoscape edge must have exactly one position.
 
     Args:
         risk_obj: The RISK object instance used for loading the network.
         tmp_path: Directory for the Cytoscape JSON file.
+        labels: Node IDs defined in the file.
+        error: Expected error message.
     """
     nodes = [
         {"data": {"id": label}, "position": {"x": i, "y": 0}}
-        for i, label in enumerate(["A", "B", "A"])
+        for i, label in enumerate(labels)
     ]
     edges = [{"data": {"source": "A", "target": "B"}}]
     path = tmp_path / "network.cyjs"
     path.write_text(json.dumps({"elements": {"nodes": nodes, "edges": edges}}))
 
-    with pytest.raises(ValueError, match="Duplicate node ID 'A'"):
+    with pytest.raises(ValueError, match=error):
         risk_obj.load_network_cyjs(filepath=str(path))
 
 
