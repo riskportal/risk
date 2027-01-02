@@ -60,7 +60,7 @@ def load_annotation(
             matrix.
 
     Raises:
-        ValueError: If no annotation is found for the nodes in the network.
+        ValueError: If a term's members are given as a string or no annotation matches the network.
     """
     # Step 1: Map nodes and annotations to indices
     node_label_order = [attr["label"] for _, attr in network.nodes(data=True) if "label" in attr]
@@ -71,6 +71,8 @@ def load_annotation(
     col = []
     data = []
     for annotation, nodes in annotation_input.items():
+        if isinstance(nodes, (str, bytes)):
+            raise ValueError(f"Members of '{annotation}' must be a collection of node labels.")
         for node in nodes:
             if node in node_to_idx and annotation in annotation_to_idx:
                 row.append(node_to_idx[node])

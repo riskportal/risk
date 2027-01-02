@@ -614,3 +614,21 @@ def test_get_weighted_description_lists_a_word_once_whatever_its_case():
     )
 
     assert sorted(word.lower() for word in description.split()) == ["export", "nuclear", "pore"]
+
+
+def test_load_annotation_json_rejects_a_string_of_members(risk_obj, dummy_network, tmp_path):
+    """
+    Test that a single string is not split into one node per character.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network whose nodes the terms name.
+        tmp_path: Directory for the annotation file.
+    """
+    dummy_network.nodes["n1"]["label"] = "A"
+    dummy_network.nodes["n2"]["label"] = "B"
+    path = tmp_path / "terms.json"
+    path.write_text(json.dumps({"term": "AB"}))
+
+    with pytest.raises(ValueError, match="Members of 'term'"):
+        risk_obj.load_annotation_json(network=dummy_network, filepath=str(path))
