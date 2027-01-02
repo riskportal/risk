@@ -671,3 +671,16 @@ def test_load_annotation_rejects_duplicate_node_labels(risk_obj, dummy_network):
         risk_obj.load_annotation_dict(
             network=dummy_network, content={"term": ["n1"]}, min_nodes_per_term=1
         )
+
+
+def test_get_weighted_description_keeps_phrase_order_when_a_word_comes_in_two_cases():
+    """
+    Test that a word listed in its heaviest spelling keeps its place in the phrase that orders the label.
+    """
+    description = get_weighted_description(
+        pd.Series(["nuclear pore nucleus", "Nuclear"]),
+        pd.Series([1.0, 3.0]),
+        word_rarity={"nuclear": 1.0, "Nuclear": 1.0, "pore": 1.0, "nucleus": 1.0},
+    )
+
+    assert description == "Nuclear pore nucleus"
