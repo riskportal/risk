@@ -632,3 +632,26 @@ def test_load_annotation_json_rejects_a_string_of_members(risk_obj, dummy_networ
 
     with pytest.raises(ValueError, match="Members of 'term'"):
         risk_obj.load_annotation_json(network=dummy_network, filepath=str(path))
+
+
+@pytest.mark.parametrize("suffix", ["csv", "tsv", "xlsx"])
+def test_load_annotation_table_preserves_numeric_term_names(
+    risk_obj, dummy_network, tmp_path, suffix
+):
+    """
+    Test that leading zeros distinguish otherwise identical term names.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network whose nodes the terms name.
+        tmp_path: Directory for the annotation file.
+        suffix (str): File format of the annotation.
+    """
+    path = tmp_path / f"terms.{suffix}"
+    _write_table([["label", "nodes"], ["001", "n1"], ["1", "n2"]], path)
+    load = getattr(risk_obj, f"load_annotation_{'excel' if suffix == 'xlsx' else suffix}")
+
+    annotation = load(network=dummy_network, filepath=str(path), min_nodes_per_term=1)
+
+    assert annotation["ordered_annotation"] == ("001", "1")
+    assert annotation["matrix"].toarray().tolist() == [[1, 0], [0, 1]]

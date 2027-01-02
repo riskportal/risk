@@ -103,7 +103,9 @@ class AnnotationAPI:
 
         header = pd.read_excel(filepath, sheet_name=sheet_name, header=None, nrows=1)
         self._check_column_names(header, (label_colname, nodes_colname))
-        annotation = pd.read_excel(filepath, sheet_name=sheet_name, dtype={nodes_colname: str})
+        annotation = pd.read_excel(
+            filepath, sheet_name=sheet_name, dtype={label_colname: str, nodes_colname: str}
+        )
         # Normalise delimited node strings (e.g. "gene1;gene2") before matrix construction.
         annotation[nodes_colname] = self._split_members(annotation[nodes_colname], nodes_delimiter)
         annotation_input = self._unite_rows(annotation, label_colname, nodes_colname)
@@ -260,7 +262,9 @@ class AnnotationAPI:
         """
         header = pd.read_csv(filepath, delimiter=delimiter, header=None, nrows=1)
         self._check_column_names(header, (label_colname, nodes_colname))
-        annotation = pd.read_csv(filepath, delimiter=delimiter, dtype={nodes_colname: str})
+        annotation = pd.read_csv(
+            filepath, delimiter=delimiter, dtype={label_colname: str, nodes_colname: str}
+        )
         # Split multi-valued cells into lists so sparse matrix conversion sees iterable members.
         annotation[nodes_colname] = self._split_members(annotation[nodes_colname], nodes_delimiter)
         return self._unite_rows(annotation, label_colname, nodes_colname)
