@@ -674,3 +674,21 @@ def test_kcore_pruning_keeps_the_network_node_order(risk_obj):
     loaded = risk_obj.load_network_networkx(network=network, min_edges_per_node=2)
 
     assert [loaded.nodes[node]["label"] for node in loaded] == names[:9]
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_load_network_refuses_a_coordinate_that_is_not_finite(risk_obj, value):
+    """
+    Test that one bad coordinate is refused rather than flattening every edge length.
+
+    Args:
+        risk_obj: The RISK object instance used for loading the network.
+        value (float): The coordinate that is not finite.
+    """
+    network = nx.Graph()
+    network.add_node("A", label="A", x=value, y=0.0)
+    network.add_node("B", label="B", x=1.0, y=1.0)
+    network.add_edge("A", "B")
+
+    with pytest.raises(ValueError, match="coordinates must be finite"):
+        risk_obj.load_network_networkx(network=network)

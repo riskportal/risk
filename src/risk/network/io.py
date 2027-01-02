@@ -907,6 +907,9 @@ class NetworkIO:
         if xy_coords.size == 0:
             return np.empty_like(xy_coords, dtype=float)
 
+        if not np.isfinite(xy_coords.astype(float)).all():
+            raise ValueError("Node coordinates must be finite numbers.")
+
         min_vals = np.min(xy_coords, axis=0)
         max_vals = np.max(xy_coords, axis=0)
         ranges = max_vals - min_vals
