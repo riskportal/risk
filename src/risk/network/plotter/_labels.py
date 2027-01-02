@@ -22,12 +22,8 @@ from ._utils import (
 
 TERM_DELIMITER = "::::"  # String used to separate multiple domain terms when constructing composite domain labels
 RING_TURNS = 24  # Starting angles tried for the label ring within one spacing between labels
-FENCE_RANGES = (
-    1.5  # Tukey's upper fence: interquartile ranges past the upper quartile mark an outlier node
-)
 NO_LIMIT = int(1e6)  # Stands for a line limit the caller left unset
 LABEL_MARGIN = 0.4  # Room kept round a fitted label, as a share of one line of its text
-MIN_NODES_FOR_FENCE = 4  # Fewer nodes have no quartiles worth fencing, so none is an outlier
 
 
 class Labels:
@@ -255,14 +251,9 @@ class Labels:
 
         # Annotate the network with labels
         for idx, (domain, pos) in zip(valid_indices, best_label_positions.items()):
-            target = self._calculate_label_target(
-                self.graph.domain_id_to_displayed_node_ids_map[domain],
-                filtered_domain_centroids[domain],
-                pos,
-            )
             self.ax.annotate(
                 label_texts[domain],
-                xy=target,
+                xy=filtered_domain_centroids[domain],
                 xytext=pos,
                 textcoords="data",
                 ha="center",
@@ -473,20 +464,12 @@ class Labels:
         Returns:
             Dict[int, np.ndarray]: Fitted place of each label, in the order of `label_positions`.
         """
-        targets = {
-            domain: self._calculate_label_target(
-                self.graph.domain_id_to_displayed_node_ids_map[domain],
-                domain_centroids[domain],
-                position,
-            )
-            for domain, position in label_positions.items()
-        }
         half_sizes = {
             domain: self._measure_label_half_size(text, font, fontsize)
             for domain, text in label_texts.items()
         }
         return slide_labels_inward(
-            label_positions, targets, half_sizes, self.graph.node_coordinates
+            label_positions, domain_centroids, half_sizes, self.graph.node_coordinates
         )
 
     def _measure_label_half_size(self, text: str, font: str, fontsize: int) -> Tuple[float, float]:
@@ -511,33 +494,6 @@ class Labels:
         width, height = np.abs(corners[1] - corners[0])
         margin = LABEL_MARGIN * height / (text.count("\n") + 1)
         return width / 2 + margin, height / 2 + margin
-
-    def _calculate_label_target(
-        self, nodes: List, centroid: np.ndarray, label_position: Tuple[float, float]
-    ) -> np.ndarray:
-        """
-        Find where a label's arrow ends: the domain's node nearest the label, skipping stray nodes.
-
-        A node is stray when its distance from the domain's centroid lies beyond Tukey's upper fence,
-        so the arrow meets the body of the domain rather than a node that stretches it. The centroid
-        is itself a node of the domain and is never beyond the fence, so a target always exists.
-
-        Args:
-            nodes (List): Node indices of the domain.
-            centroid (np.ndarray): The domain's central node coordinates.
-            label_position (Tuple[float, float]): Where the label's text is placed.
-
-        Returns:
-            np.ndarray: Coordinates of the node the arrow points to.
-        """
-        positions = self.graph.node_coordinates[nodes, :]
-        distances_from_centroid = np.linalg.norm(positions - centroid, axis=1)
-        fence = np.inf
-        if len(nodes) >= MIN_NODES_FOR_FENCE:
-            lower, upper = np.percentile(distances_from_centroid, [25, 75])
-            fence = upper + FENCE_RANGES * (upper - lower)
-        body = positions[distances_from_centroid <= fence]
-        return body[np.argmin(np.linalg.norm(body - np.asarray(label_position), axis=1))]
 
     def _process_ids_to_keep(
         self,
