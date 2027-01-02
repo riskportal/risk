@@ -17,7 +17,6 @@ from scipy.sparse import coo_matrix
 from ..log import logger
 from ._nltk_setup import setup_nltk_resources
 
-
 # Default maximum number of words in a domain's description
 DEFAULT_MAX_LABEL_WORDS = 6
 
@@ -398,7 +397,12 @@ def _heaviest_words(word_counts: Dict[str, float], max_words: Union[int, None]) 
     Returns:
         List[str]: The heaviest words.
     """
-    return sorted(word_counts, key=lambda word: word_counts[word], reverse=True)[:max_words]
+    ranked = sorted(word_counts, key=lambda word: word_counts[word], reverse=True)
+    # A word differing only in case is the same word, listed in its heaviest spelling
+    distinct: Dict[str, str] = {}
+    for word in ranked:
+        distinct.setdefault(word.casefold(), word)
+    return list(distinct.values())[:max_words]
 
 
 def _generate_coherent_description(
