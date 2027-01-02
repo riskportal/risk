@@ -60,11 +60,14 @@ def load_annotation(
             matrix.
 
     Raises:
-        ValueError: If a term's members are given as a string or no annotation matches the network.
+        ValueError: If node labels are duplicated, a term's members are given as a string,
+            or no annotation matches the network.
     """
     # Step 1: Map nodes and annotations to indices
     node_label_order = [attr["label"] for _, attr in network.nodes(data=True) if "label" in attr]
     node_to_idx = {node: i for i, node in enumerate(node_label_order)}
+    if len(node_to_idx) != len(node_label_order):
+        raise ValueError("The network must have unique node labels for annotation.")
     annotation_to_idx = {annotation: i for i, annotation in enumerate(annotation_input)}
     # Step 2: Construct a sparse binary matrix directly
     row = []
