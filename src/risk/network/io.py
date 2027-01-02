@@ -610,6 +610,8 @@ class NetworkIO:
         for node in cyjs_data["elements"]["nodes"]:
             node_data = node["data"]
             node_id = node_data.get("id_original", node_data.get("id"))
+            if node_id in node_x_positions:
+                raise ValueError(f"Duplicate node ID '{node_id}' in the Cytoscape JSON file.")
             node_x_positions[node_id] = node["position"]["x"]
             node_y_positions[node_id] = node["position"]["y"]
 

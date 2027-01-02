@@ -3,6 +3,7 @@ tests/test_load_network
 ~~~~~~~~~~~~~~~~~~~~~~~
 """
 
+import json
 import os
 import pickle
 import sys
@@ -104,6 +105,26 @@ def test_load_network_cyjs(risk_obj, data_path):
     assert network is not None
     assert len(network.nodes) > 0  # Check that the network has nodes
     assert len(network.edges) > 0  # Check that the network has edges
+
+
+def test_load_network_cyjs_rejects_duplicate_node_ids(risk_obj, tmp_path):
+    """
+    Test that a second position for the same Cytoscape node ID is refused.
+
+    Args:
+        risk_obj: The RISK object instance used for loading the network.
+        tmp_path: Directory for the Cytoscape JSON file.
+    """
+    nodes = [
+        {"data": {"id": label}, "position": {"x": i, "y": 0}}
+        for i, label in enumerate(["A", "B", "A"])
+    ]
+    edges = [{"data": {"source": "A", "target": "B"}}]
+    path = tmp_path / "network.cyjs"
+    path.write_text(json.dumps({"elements": {"nodes": nodes, "edges": edges}}))
+
+    with pytest.raises(ValueError, match="Duplicate node ID 'A'"):
+        risk_obj.load_network_cyjs(filepath=str(path))
 
 
 def test_load_network_gpickle(risk_obj, data_path):
