@@ -655,3 +655,19 @@ def test_load_annotation_table_preserves_numeric_term_names(
 
     assert annotation["ordered_annotation"] == ("001", "1")
     assert annotation["matrix"].toarray().tolist() == [[1, 0], [0, 1]]
+
+
+def test_load_annotation_rejects_duplicate_node_labels(risk_obj, dummy_network):
+    """
+    Test that two nodes cannot share a row in the annotation matrix.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network whose nodes the terms name.
+    """
+    dummy_network.nodes["n2"]["label"] = "n1"
+
+    with pytest.raises(ValueError, match="unique node labels"):
+        risk_obj.load_annotation_dict(
+            network=dummy_network, content={"term": ["n1"]}, min_nodes_per_term=1
+        )
