@@ -668,12 +668,10 @@ class NetworkIO:
         G.remove_edges_from(nx.selfloop_edges(G))
         # Apply canonical node k-core pruning if requested
         if self.min_edges_per_node > 0:
-            # networkx.k_core returns a subgraph; to preserve in-place behavior, copy back
+            # networkx.k_core returns a subgraph whose node order can differ between runs
             core = nx.k_core(G, k=self.min_edges_per_node)
-            # Rebuild G in-place to keep external references valid
-            G.clear()
-            G.add_nodes_from(core.nodes(data=True))
-            G.add_edges_from(core.edges(data=True))
+            # Remove in place: references stay valid, and the nodes keep their order in every run
+            G.remove_nodes_from([node for node in G if node not in core])
 
         # Log the number of nodes and edges before and after cleaning
         num_final_nodes = G.number_of_nodes()
