@@ -114,7 +114,7 @@ def define_domains(
                 # Perform hierarchical clustering
                 Z = linkage(m, method=best_linkage, metric=best_metric)
                 logger.warning(
-                    f"Linkage criterion: '{linkage_criterion}'\nLinkage method: '{best_linkage}'\nLinkage metric: '{best_metric}'\nLinkage threshold: {round(best_threshold, 3)}"
+                    f"Linkage criterion: '{linkage_criterion}'\nLinkage method: '{best_linkage}'\nLinkage metric: '{best_metric}'\nLinkage threshold: {best_threshold}"
                 )
                 # Calculate the optimal threshold for clustering
                 cut_param = np.max(Z[:, 2]) * best_threshold

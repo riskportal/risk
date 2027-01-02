@@ -4,7 +4,6 @@ tests/test_load_plotter
 """
 
 import copy
-from types import SimpleNamespace
 
 import matplotlib
 import numpy as np
@@ -466,7 +465,11 @@ def test_blended_colors_stay_within_the_unit_range():
     """
     Test that blending opaque colors never rounds a channel above 1, which to_rgba would reject.
     """
-    significances = [0.6984467305709401, 0.3989214239791038, 0.14509650502241123]  # rounds to 1.0000000000000002
+    significances = [
+        0.6984467305709401,
+        0.3989214239791038,
+        0.14509650502241123,
+    ]  # rounds to 1.0000000000000002
     blended = _blend_colors_perceptually([(0.2, 0.4, 0.9, 1.0)] * 3, significances)
 
     assert max(blended) <= 1.0
@@ -555,7 +558,9 @@ def test_plot_labels_fitted_keeps_labels_off_nodes_and_each_other(risk_obj, grap
         finally:
             plt.close("all")
 
-    assert labels_on_nodes("ring") > 0  # the test network is a square, so the ring crosses its corners
+    assert (
+        labels_on_nodes("ring") > 0
+    )  # the test network is a square, so the ring crosses its corners
     assert labels_on_nodes("fitted") == 0
     plotter = initialize_plotter(risk_obj, graph)
     try:
@@ -565,28 +570,51 @@ def test_plot_labels_fitted_keeps_labels_off_nodes_and_each_other(risk_obj, grap
         plt.close("all")
 
 
-def test_label_target_is_the_nearest_node_that_is_not_stray():
+def test_plot_labels_ends_every_arrow_on_the_central_node_of_its_domain(risk_obj, graph):
     """
-    Test that a label's arrow ends on the domain's node nearest the label and skips a stray node.
+    Test that a label's arrow ends inside its domain, on the central node, wherever the label stands.
+
+    Args:
+        risk_obj: The RISK object instance used for plotting.
+        graph: The graph object whose labels are drawn.
+    """
+    for placement in ("ring", "fitted"):
+        plotter = initialize_plotter(risk_obj, graph)
+        try:
+            plotter.plot_labels(placement=placement)
+            centroids = [
+                plotter._calculate_domain_centroid(nodes)
+                for nodes in graph.domain_id_to_displayed_node_ids_map.values()
+            ]
+            labels = [a for a in plotter.ax.texts if isinstance(a, Annotation)]
+            assert labels
+            for label in labels:
+                assert any(np.array_equal(label.xy, centroid) for centroid in centroids)
+        finally:
+            plt.close("all")
+
+
+def test_balance_lines_strands_no_short_word(graph):
+    """
+    Test that the words of a label are set again as evenly as they go, in the fewest lines allowed.
+
+    Args:
+        graph: The graph object whose labels are wrapped.
     """
     _, ax = plt.subplots()
     try:
-        coordinates = np.array(
-            [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0], [0.5, 0.5], [9.0, 0.5]]
-        )
-        labeler = Labels(graph=SimpleNamespace(node_coordinates=coordinates), ax=ax)
-        nodes = list(range(len(coordinates)))
-        centroid = coordinates[4]
-
-        # The stray node (9, 0.5) is nearest the label but lies beyond the fence
-        target = labeler._calculate_label_target(nodes, centroid, (10.0, 0.5))
-        assert np.array_equal(target, [1.0, 0.0])
-        # From the left, the nearest node is the body's own
-        target = labeler._calculate_label_target(nodes, centroid, (-5.0, 1.0))
-        assert np.array_equal(target, [0.0, 1.0])
-        # Three nodes or fewer have no fence, so the nearest node is taken
-        target = labeler._calculate_label_target([0, 1, 5], coordinates[0], (10.0, 0.5))
-        assert np.array_equal(target, [9.0, 0.5])
+        labeler = Labels(graph=graph, ax=ax)
+        lines = ["nuclear pore nucleus", "export", "nuclear", "nucleocytoplasmic"]
+        assert labeler._balance_lines(lines, 20) == [
+            "nuclear pore nucleus",
+            "export nuclear",
+            "nucleocytoplasmic",
+        ]
+        assert labeler._balance_lines(["aa bb cc"], 14, at_least=2) == ["aa bb", "cc"]
+        # A word longer than a line keeps its own, and a word cut at its hyphen is joined again
+        assert labeler._balance_lines(["gluconeogenesis of"], 8) == ["gluconeogenesis", "of"]
+        assert labeler._balance_lines(["interferon-", "gamma"], 20) == ["interferon-gamma"]
+        assert labeler._balance_lines([""], 8) == []
     finally:
         plt.close("all")
 

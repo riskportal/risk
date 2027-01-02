@@ -4,7 +4,7 @@ risk/annotation/io
 """
 
 import json
-from typing import Any, Dict, Union
+from typing import Any, Dict, Tuple, Union
 
 import networkx as nx
 import pandas as pd
@@ -101,10 +101,14 @@ class AnnotationAPI:
         )
         self._log_loading_annotation(filetype, filepath=filepath)
 
-        annotation = pd.read_excel(filepath, sheet_name=sheet_name, dtype={nodes_colname: str})
+        header = pd.read_excel(filepath, sheet_name=sheet_name, header=None, nrows=1)
+        self._check_column_names(header, (label_colname, nodes_colname))
+        annotation = pd.read_excel(
+            filepath, sheet_name=sheet_name, dtype={label_colname: str, nodes_colname: str}
+        )
         # Normalise delimited node strings (e.g. "gene1;gene2") before matrix construction.
         annotation[nodes_colname] = self._split_members(annotation[nodes_colname], nodes_delimiter)
-        annotation_input = annotation.set_index(label_colname)[nodes_colname].to_dict()
+        annotation_input = self._unite_rows(annotation, label_colname, nodes_colname)
 
         return load_annotation(network, annotation_input, min_nodes_per_term, max_nodes_per_term)
 
@@ -256,11 +260,49 @@ class AnnotationAPI:
         Returns:
             Dict[str, Any]: A dictionary where each label is paired with its respective list of nodes.
         """
-        annotation = pd.read_csv(filepath, delimiter=delimiter, dtype={nodes_colname: str})
+        header = pd.read_csv(filepath, delimiter=delimiter, header=None, nrows=1)
+        self._check_column_names(header, (label_colname, nodes_colname))
+        annotation = pd.read_csv(
+            filepath, delimiter=delimiter, dtype={label_colname: str, nodes_colname: str}
+        )
         # Split multi-valued cells into lists so sparse matrix conversion sees iterable members.
         annotation[nodes_colname] = self._split_members(annotation[nodes_colname], nodes_delimiter)
-        label_node_dict = annotation.set_index(label_colname)[nodes_colname].to_dict()
-        return label_node_dict
+        return self._unite_rows(annotation, label_colname, nodes_colname)
+
+    def _check_column_names(self, header: pd.DataFrame, names: Tuple[str, str]) -> None:
+        """
+        Refuse a table with two columns of a name to be read, as pandas would silently rename the second.
+
+        Args:
+            header (pd.DataFrame): The table's first row, read without a header.
+            names (Tuple[str, str]): Names of the columns to be read.
+
+        Raises:
+            ValueError: If a name heads more than one column.
+        """
+        cells = header.iloc[0].tolist()
+        for name in names:
+            if cells.count(name) > 1:
+                raise ValueError(f"The annotation table has two columns named '{name}'.")
+
+    def _unite_rows(
+        self, annotation: pd.DataFrame, label_colname: str, nodes_colname: str
+    ) -> Dict[str, Any]:
+        """
+        Map each term to its nodes, uniting the rows of a term listed more than once.
+
+        Args:
+            annotation (pd.DataFrame): Table with a list of member labels per row.
+            label_colname (str): Name of the column containing the labels.
+            nodes_colname (str): Name of the column containing the member lists.
+
+        Returns:
+            Dict[str, Any]: Member labels by term, in the order the terms first appear.
+        """
+        members_by_term: Dict[str, Any] = {}
+        for term, members in zip(annotation[label_colname], annotation[nodes_colname]):
+            members_by_term.setdefault(term, []).extend(members)
+        return members_by_term
 
     def _split_members(self, cells: pd.Series, delimiter: str) -> pd.Series:
         """

@@ -78,7 +78,8 @@ class GraphAPI:
             Graph: A fully initialized and processed Graph object.
 
         Raises:
-            ValueError: If pval_cutoff, fdr_cutoff, or display_prune_threshold is outside [0, 1].
+            ValueError: If pval_cutoff, fdr_cutoff, or display_prune_threshold is outside [0, 1],
+                or the annotation was loaded for a different network.
         """
         for name, value in (
             ("pval_cutoff", pval_cutoff),
@@ -89,6 +90,15 @@ class GraphAPI:
                 raise ValueError(f"Invalid {name} {value!r}. Must be between 0 and 1.")
 
         # Log the parameters and display headers
+        # Matrices are combined by position, so the annotation must follow this network's node order
+        network_labels = tuple(
+            attr["label"] for _, attr in network.nodes(data=True) if "label" in attr
+        )
+        if tuple(annotation["ordered_nodes"]) != network_labels:
+            raise ValueError(
+                "The annotation was loaded for a different network. Load it again with this one."
+            )
+
         log_header("Finding significant clusters")
         params.log_graph(
             tail=tail,

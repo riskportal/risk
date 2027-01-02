@@ -543,3 +543,144 @@ def test_load_annotation_csv_ignores_spaces_and_empty_cells(risk_obj, dummy_netw
 
     assert annotation["ordered_annotation"] == ("spaced",)
     assert annotation["matrix"].sum() == 2
+
+
+def _write_table(rows, path):
+    """
+    Write rows, the header first, as a CSV, TSV or Excel file chosen by the path's suffix.
+    """
+    if path.suffix == ".xlsx":
+        pd.DataFrame(rows[1:], columns=rows[0]).to_excel(path, index=False)
+    else:
+        delimiter = "\t" if path.suffix == ".tsv" else ","
+        path.write_text("".join(delimiter.join(row) + "\n" for row in rows))
+
+
+@pytest.mark.parametrize("suffix", ["csv", "tsv", "xlsx"])
+def test_load_annotation_table_unites_the_rows_of_a_term(risk_obj, dummy_network, tmp_path, suffix):
+    """
+    Test that a term listed on several rows holds the nodes of all of them.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network whose nodes the terms name.
+        tmp_path: Directory for the annotation file.
+        suffix (str): File format of the annotation.
+    """
+    first, second = [str(dummy_network.nodes[node]["label"]) for node in list(dummy_network)[:2]]
+    path = tmp_path / f"terms.{suffix}"
+    _write_table([["label", "nodes"], ["term", first], ["term", second]], path)
+    load = getattr(risk_obj, f"load_annotation_{'excel' if suffix == 'xlsx' else suffix}")
+
+    annotation = load(network=dummy_network, filepath=str(path))
+
+    assert list(annotation["ordered_annotation"]) == ["term"]
+    assert annotation["matrix"].sum() == 2
+
+
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+def test_load_annotation_table_refuses_two_columns_of_one_name(
+    risk_obj, dummy_network, tmp_path, suffix
+):
+    """
+    Test that a table with two columns of the asked name is refused rather than read from the first.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network whose nodes the terms name.
+        tmp_path: Directory for the annotation file.
+        suffix (str): File format of the annotation.
+    """
+    path = tmp_path / f"terms.{suffix}"
+    pd.DataFrame([["term", "A", "B"]], columns=["label", "nodes", "nodes"]).pipe(
+        lambda table: (
+            table.to_excel(path, index=False)
+            if suffix == "xlsx"
+            else table.to_csv(path, index=False)
+        )
+    )
+    load = getattr(risk_obj, f"load_annotation_{'excel' if suffix == 'xlsx' else suffix}")
+
+    with pytest.raises(ValueError, match="two columns named 'nodes'"):
+        load(network=dummy_network, filepath=str(path))
+
+
+def test_get_weighted_description_lists_a_word_once_whatever_its_case():
+    """
+    Test that words differing only in case are one word of a label.
+    """
+    description = get_weighted_description(
+        pd.Series(["Nuclear export", "nuclear pore"]), pd.Series([2.0, 1.0])
+    )
+
+    assert sorted(word.lower() for word in description.split()) == ["export", "nuclear", "pore"]
+
+
+def test_load_annotation_json_rejects_a_string_of_members(risk_obj, dummy_network, tmp_path):
+    """
+    Test that a single string is not split into one node per character.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network whose nodes the terms name.
+        tmp_path: Directory for the annotation file.
+    """
+    dummy_network.nodes["n1"]["label"] = "A"
+    dummy_network.nodes["n2"]["label"] = "B"
+    path = tmp_path / "terms.json"
+    path.write_text(json.dumps({"term": "AB"}))
+
+    with pytest.raises(ValueError, match="Members of 'term'"):
+        risk_obj.load_annotation_json(network=dummy_network, filepath=str(path))
+
+
+@pytest.mark.parametrize("suffix", ["csv", "tsv", "xlsx"])
+def test_load_annotation_table_preserves_numeric_term_names(
+    risk_obj, dummy_network, tmp_path, suffix
+):
+    """
+    Test that leading zeros distinguish otherwise identical term names.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network whose nodes the terms name.
+        tmp_path: Directory for the annotation file.
+        suffix (str): File format of the annotation.
+    """
+    path = tmp_path / f"terms.{suffix}"
+    _write_table([["label", "nodes"], ["001", "n1"], ["1", "n2"]], path)
+    load = getattr(risk_obj, f"load_annotation_{'excel' if suffix == 'xlsx' else suffix}")
+
+    annotation = load(network=dummy_network, filepath=str(path), min_nodes_per_term=1)
+
+    assert annotation["ordered_annotation"] == ("001", "1")
+    assert annotation["matrix"].toarray().tolist() == [[1, 0], [0, 1]]
+
+
+def test_load_annotation_rejects_duplicate_node_labels(risk_obj, dummy_network):
+    """
+    Test that two nodes cannot share a row in the annotation matrix.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network whose nodes the terms name.
+    """
+    dummy_network.nodes["n2"]["label"] = "n1"
+
+    with pytest.raises(ValueError, match="unique node labels"):
+        risk_obj.load_annotation_dict(
+            network=dummy_network, content={"term": ["n1"]}, min_nodes_per_term=1
+        )
+
+
+def test_get_weighted_description_keeps_phrase_order_when_a_word_comes_in_two_cases():
+    """
+    Test that a word listed in its heaviest spelling keeps its place in the phrase that orders the label.
+    """
+    description = get_weighted_description(
+        pd.Series(["nuclear pore nucleus", "Nuclear"]),
+        pd.Series([1.0, 3.0]),
+        word_rarity={"nuclear": 1.0, "Nuclear": 1.0, "pore": 1.0, "nucleus": 1.0},
+    )
+
+    assert description == "Nuclear pore nucleus"

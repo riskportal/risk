@@ -3,6 +3,7 @@ tests/test_load_network
 ~~~~~~~~~~~~~~~~~~~~~~~
 """
 
+import json
 import os
 import pickle
 import sys
@@ -104,6 +105,35 @@ def test_load_network_cyjs(risk_obj, data_path):
     assert network is not None
     assert len(network.nodes) > 0  # Check that the network has nodes
     assert len(network.edges) > 0  # Check that the network has edges
+
+
+@pytest.mark.parametrize(
+    "labels, error",
+    [
+        (["A", "B", "A"], "Duplicate node ID 'A'"),
+        (["A", "C"], "Undefined node ID 'B'"),
+        (["B", "C"], "Undefined node ID 'A'"),
+    ],
+)
+def test_load_network_cyjs_rejects_invalid_node_ids(risk_obj, tmp_path, labels, error):
+    """
+    Test that each endpoint of a Cytoscape edge must have exactly one position.
+
+    Args:
+        risk_obj: The RISK object instance used for loading the network.
+        tmp_path: Directory for the Cytoscape JSON file.
+        labels: Node IDs defined in the file.
+        error: Expected error message.
+    """
+    nodes = [
+        {"data": {"id": label}, "position": {"x": i, "y": 0}} for i, label in enumerate(labels)
+    ]
+    edges = [{"data": {"source": "A", "target": "B"}}]
+    path = tmp_path / "network.cyjs"
+    path.write_text(json.dumps({"elements": {"nodes": nodes, "edges": edges}}))
+
+    with pytest.raises(ValueError, match=error):
+        risk_obj.load_network_cyjs(filepath=str(path))
 
 
 def test_load_network_gpickle(risk_obj, data_path):
@@ -625,3 +655,40 @@ def test_load_network_cytoscape_leaves_the_working_directory_alone(
 
     assert list(tmp_path.iterdir()) == [existing]
 
+
+def test_kcore_pruning_keeps_the_network_node_order(risk_obj):
+    """
+    Test that the nodes left after pruning keep their order, so that a seeded run repeats.
+
+    Args:
+        risk_obj: The RISK object instance used for loading the network.
+    """
+    network = nx.Graph()
+    names = [f"gene{index}" for index in range(30)]
+    network.add_nodes_from(
+        (name, {"label": name, "x": i, "y": i % 3}) for i, name in enumerate(names)
+    )
+    # A ring of nine among thirty: pruning keeps under half, where k_core reorders nodes
+    network.add_edges_from(zip(names[:9], names[1:9] + names[:1]))
+
+    loaded = risk_obj.load_network_networkx(network=network, min_edges_per_node=2)
+
+    assert [loaded.nodes[node]["label"] for node in loaded] == names[:9]
+
+
+@pytest.mark.parametrize("value", [np.nan, np.inf])
+def test_load_network_refuses_a_coordinate_that_is_not_finite(risk_obj, value):
+    """
+    Test that one bad coordinate is refused rather than flattening every edge length.
+
+    Args:
+        risk_obj: The RISK object instance used for loading the network.
+        value (float): The coordinate that is not finite.
+    """
+    network = nx.Graph()
+    network.add_node("A", label="A", x=value, y=0.0)
+    network.add_node("B", label="B", x=1.0, y=1.0)
+    network.add_edge("A", "B")
+
+    with pytest.raises(ValueError, match="coordinates must be finite"):
+        risk_obj.load_network_networkx(network=network)

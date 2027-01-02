@@ -17,7 +17,6 @@ from scipy.sparse import coo_matrix
 from ..log import logger
 from ._nltk_setup import setup_nltk_resources
 
-
 # Default maximum number of words in a domain's description
 DEFAULT_MAX_LABEL_WORDS = 6
 
@@ -61,17 +60,22 @@ def load_annotation(
             matrix.
 
     Raises:
-        ValueError: If no annotation is found for the nodes in the network.
+        ValueError: If node labels are duplicated, a term's members are given as a string,
+            or no annotation matches the network.
     """
     # Step 1: Map nodes and annotations to indices
     node_label_order = [attr["label"] for _, attr in network.nodes(data=True) if "label" in attr]
     node_to_idx = {node: i for i, node in enumerate(node_label_order)}
+    if len(node_to_idx) != len(node_label_order):
+        raise ValueError("The network must have unique node labels for annotation.")
     annotation_to_idx = {annotation: i for i, annotation in enumerate(annotation_input)}
     # Step 2: Construct a sparse binary matrix directly
     row = []
     col = []
     data = []
     for annotation, nodes in annotation_input.items():
+        if isinstance(nodes, (str, bytes)):
+            raise ValueError(f"Members of '{annotation}' must be a collection of node labels.")
         for node in nodes:
             if node in node_to_idx and annotation in annotation_to_idx:
                 row.append(node_to_idx[node])
@@ -314,14 +318,18 @@ def _get_specific_description(
     # Find the phrase with the most of them, preferring the higher score, then the earlier phrase
     phrase_tokens = [_tokenize_term(phrase) for phrase in words_column]
     scores = scores_column.fillna(float("-inf")).tolist()
+    # A phrase may spell a chosen word in another case, so words are matched whatever their case
+    spellings = {word.casefold(): word for word in specific_words}
+    phrase_words = [
+        [spellings[token.casefold()] for token in tokens if token.casefold() in spellings]
+        for tokens in phrase_tokens
+    ]
     best_index = max(
-        range(len(phrase_tokens)),
-        key=lambda i: (len(set(specific_words) & set(phrase_tokens[i])), scores[i], -i),
+        range(len(phrase_words)),
+        key=lambda i: (len(set(phrase_words[i])), scores[i], -i),
     )
     # Write the words as they occur in that phrase, then the rest by weight
-    ordered_words = [
-        word for word in dict.fromkeys(phrase_tokens[best_index]) if word in specific_words
-    ]
+    ordered_words = list(dict.fromkeys(phrase_words[best_index]))
     ordered_words += [word for word in specific_words if word not in ordered_words]
 
     return " ".join(ordered_words)
@@ -398,7 +406,12 @@ def _heaviest_words(word_counts: Dict[str, float], max_words: Union[int, None]) 
     Returns:
         List[str]: The heaviest words.
     """
-    return sorted(word_counts, key=lambda word: word_counts[word], reverse=True)[:max_words]
+    ranked = sorted(word_counts, key=lambda word: word_counts[word], reverse=True)
+    # A word differing only in case is the same word, listed in its heaviest spelling
+    distinct: Dict[str, str] = {}
+    for word in ranked:
+        distinct.setdefault(word.casefold(), word)
+    return list(distinct.values())[:max_words]
 
 
 def _generate_coherent_description(

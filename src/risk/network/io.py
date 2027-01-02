@@ -610,6 +610,8 @@ class NetworkIO:
         for node in cyjs_data["elements"]["nodes"]:
             node_data = node["data"]
             node_id = node_data.get("id_original", node_data.get("id"))
+            if node_id in node_x_positions:
+                raise ValueError(f"Duplicate node ID '{node_id}' in the Cytoscape JSON file.")
             node_x_positions[node_id] = node["position"]["x"]
             node_y_positions[node_id] = node["position"]["y"]
 
@@ -618,17 +620,15 @@ class NetworkIO:
             edge_data = edge["data"]
             source = edge_data.get(f"{source_label}_original", edge_data.get(source_label))
             target = edge_data.get(f"{target_label}_original", edge_data.get(target_label))
+            for endpoint in (source, target):
+                if endpoint not in node_x_positions:
+                    raise ValueError(f"Undefined node ID '{endpoint}' in a Cytoscape JSON edge.")
             G.add_edge(source, target)
-
-            if source not in G:
-                G.add_node(source)
-            if target not in G:
-                G.add_node(target)
 
         for node in G.nodes():
             G.nodes[node]["label"] = node
-            G.nodes[node]["x"] = node_x_positions.get(node, 0)
-            G.nodes[node]["y"] = node_y_positions.get(node, 0)
+            G.nodes[node]["x"] = node_x_positions[node]
+            G.nodes[node]["y"] = node_y_positions[node]
 
         return self._initialize_graph(G)
 
@@ -668,12 +668,10 @@ class NetworkIO:
         G.remove_edges_from(nx.selfloop_edges(G))
         # Apply canonical node k-core pruning if requested
         if self.min_edges_per_node > 0:
-            # networkx.k_core returns a subgraph; to preserve in-place behavior, copy back
+            # networkx.k_core returns a subgraph whose node order can differ between runs
             core = nx.k_core(G, k=self.min_edges_per_node)
-            # Rebuild G in-place to keep external references valid
-            G.clear()
-            G.add_nodes_from(core.nodes(data=True))
-            G.add_edges_from(core.edges(data=True))
+            # Remove in place: references stay valid, and the nodes keep their order in every run
+            G.remove_nodes_from([node for node in G if node not in core])
 
         # Log the number of nodes and edges before and after cleaning
         num_final_nodes = G.number_of_nodes()
@@ -908,6 +906,9 @@ class NetworkIO:
         """
         if xy_coords.size == 0:
             return np.empty_like(xy_coords, dtype=float)
+
+        if not np.isfinite(xy_coords.astype(float)).all():
+            raise ValueError("Node coordinates must be finite numbers.")
 
         min_vals = np.min(xy_coords, axis=0)
         max_vals = np.max(xy_coords, axis=0)
