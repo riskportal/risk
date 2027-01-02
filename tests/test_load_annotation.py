@@ -543,3 +543,36 @@ def test_load_annotation_csv_ignores_spaces_and_empty_cells(risk_obj, dummy_netw
 
     assert annotation["ordered_annotation"] == ("spaced",)
     assert annotation["matrix"].sum() == 2
+
+
+def _write_table(rows, path):
+    """
+    Write rows, the header first, as a CSV, TSV or Excel file chosen by the path's suffix.
+    """
+    if path.suffix == ".xlsx":
+        pd.DataFrame(rows[1:], columns=rows[0]).to_excel(path, index=False)
+    else:
+        delimiter = "\t" if path.suffix == ".tsv" else ","
+        path.write_text("".join(delimiter.join(row) + "\n" for row in rows))
+
+
+@pytest.mark.parametrize("suffix", ["csv", "tsv", "xlsx"])
+def test_load_annotation_table_unites_the_rows_of_a_term(risk_obj, dummy_network, tmp_path, suffix):
+    """
+    Test that a term listed on several rows holds the nodes of all of them.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network whose nodes the terms name.
+        tmp_path: Directory for the annotation file.
+        suffix (str): File format of the annotation.
+    """
+    first, second = [str(dummy_network.nodes[node]["label"]) for node in list(dummy_network)[:2]]
+    path = tmp_path / f"terms.{suffix}"
+    _write_table([["label", "nodes"], ["term", first], ["term", second]], path)
+    load = getattr(risk_obj, f"load_annotation_{'excel' if suffix == 'xlsx' else suffix}")
+
+    annotation = load(network=dummy_network, filepath=str(path))
+
+    assert list(annotation["ordered_annotation"]) == ["term"]
+    assert annotation["matrix"].sum() == 2
