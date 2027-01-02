@@ -603,3 +603,14 @@ def test_load_annotation_table_refuses_two_columns_of_one_name(
 
     with pytest.raises(ValueError, match="two columns named 'nodes'"):
         load(network=dummy_network, filepath=str(path))
+
+
+def test_get_weighted_description_lists_a_word_once_whatever_its_case():
+    """
+    Test that words differing only in case are one word of a label.
+    """
+    description = get_weighted_description(
+        pd.Series(["Nuclear export", "nuclear pore"]), pd.Series([2.0, 1.0])
+    )
+
+    assert sorted(word.lower() for word in description.split()) == ["export", "nuclear", "pore"]
