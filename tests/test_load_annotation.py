@@ -576,3 +576,30 @@ def test_load_annotation_table_unites_the_rows_of_a_term(risk_obj, dummy_network
 
     assert list(annotation["ordered_annotation"]) == ["term"]
     assert annotation["matrix"].sum() == 2
+
+
+@pytest.mark.parametrize("suffix", ["csv", "xlsx"])
+def test_load_annotation_table_refuses_two_columns_of_one_name(
+    risk_obj, dummy_network, tmp_path, suffix
+):
+    """
+    Test that a table with two columns of the asked name is refused rather than read from the first.
+
+    Args:
+        risk_obj: The RISK object instance used for loading annotation.
+        dummy_network: The network whose nodes the terms name.
+        tmp_path: Directory for the annotation file.
+        suffix (str): File format of the annotation.
+    """
+    path = tmp_path / f"terms.{suffix}"
+    pd.DataFrame([["term", "A", "B"]], columns=["label", "nodes", "nodes"]).pipe(
+        lambda table: (
+            table.to_excel(path, index=False)
+            if suffix == "xlsx"
+            else table.to_csv(path, index=False)
+        )
+    )
+    load = getattr(risk_obj, f"load_annotation_{'excel' if suffix == 'xlsx' else suffix}")
+
+    with pytest.raises(ValueError, match="two columns named 'nodes'"):
+        load(network=dummy_network, filepath=str(path))
