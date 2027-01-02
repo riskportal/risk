@@ -4,6 +4,7 @@ risk/network/plotter/_labels
 """
 
 import re
+from functools import reduce
 from typing import Any, Dict, List, Tuple, Union
 
 import matplotlib.pyplot as plt
@@ -21,7 +22,10 @@ from ._utils import (
 
 TERM_DELIMITER = "::::"  # String used to separate multiple domain terms when constructing composite domain labels
 RING_TURNS = 24  # Starting angles tried for the label ring within one spacing between labels
-FENCE_RANGES = 1.5  # Tukey's upper fence: interquartile ranges past the upper quartile mark an outlier node
+FENCE_RANGES = (
+    1.5  # Tukey's upper fence: interquartile ranges past the upper quartile mark an outlier node
+)
+NO_LIMIT = int(1e6)  # Stands for a line limit the caller left unset
 LABEL_MARGIN = 0.4  # Room kept round a fitted label, as a share of one line of its text
 MIN_NODES_FOR_FENCE = 4  # Fewer nodes have no quartiles worth fencing, so none is an outlier
 
@@ -147,7 +151,9 @@ class Labels:
 
         # Validate placement before any label processing
         if placement not in ("ring", "fitted"):
-            raise ValueError(f"Invalid placement '{placement}'. Allowed values are 'ring' or 'fitted'.")
+            raise ValueError(
+                f"Invalid placement '{placement}'. Allowed values are 'ring' or 'fitted'."
+            )
         # Validate label_mode before any label processing
         if label_mode not in ("compressed", "top_term"):
             raise ValueError(
@@ -161,9 +167,9 @@ class Labels:
             max_labels = len(self.graph.domain_id_to_displayed_node_ids_map)
         # Set max_label_lines and max_chars_per_line to large numbers if not provided (None)
         if max_label_lines is None:
-            max_label_lines = int(1e6)
+            max_label_lines = NO_LIMIT
         if max_chars_per_line is None:
-            max_chars_per_line = int(1e6)
+            max_chars_per_line = NO_LIMIT
         # Normalize words_to_omit to lowercase
         if words_to_omit:
             words_to_omit = list(set(word.lower() for word in words_to_omit))
@@ -483,9 +489,7 @@ class Labels:
             label_positions, targets, half_sizes, self.graph.node_coordinates
         )
 
-    def _measure_label_half_size(
-        self, text: str, font: str, fontsize: int
-    ) -> Tuple[float, float]:
+    def _measure_label_half_size(self, text: str, font: str, fontsize: int) -> Tuple[float, float]:
         """
         Measure half the width and height of a label in data units, with the room kept round it.
 
@@ -499,7 +503,9 @@ class Labels:
         """
         artist = self.ax.text(0, 0, text, fontsize=fontsize, fontname=font)
         try:
-            corners = self.ax.transData.inverted().transform(artist.get_window_extent().get_points())
+            corners = self.ax.transData.inverted().transform(
+                artist.get_window_extent().get_points()
+            )
         finally:
             artist.remove()
         width, height = np.abs(corners[1] - corners[0])
@@ -743,10 +749,8 @@ class Labels:
                 # Preserve explicit TERM_DELIMITER formatting supplied by the caller
                 domain_terms = raw_label
             else:
-                domain_terms = self._combine_words(
-                    raw_label.split(),
-                    max_chars_per_line,
-                    max_label_lines,
+                domain_terms = self._wrap_words(
+                    raw_label.split(), max_chars_per_line, max_label_lines
                 )
         else:
             # Process the domain terms automatically
@@ -756,6 +760,7 @@ class Labels:
                 max_label_lines=max_label_lines,
                 min_chars_per_line=min_chars_per_line,
                 max_chars_per_line=max_chars_per_line,
+                min_label_lines=min_label_lines,
             )
             # If no valid terms are generated, skip further processing
             if not domain_terms:
@@ -785,6 +790,7 @@ class Labels:
         max_label_lines: int,
         min_chars_per_line: int,
         max_chars_per_line: int,
+        min_label_lines: int = 1,
     ) -> str:
         """
         Process terms for a domain, applying word length constraints and combining words where appropriate.
@@ -795,6 +801,7 @@ class Labels:
             max_label_lines (int): Maximum number of lines in a label.
             min_chars_per_line (int): Minimum number of characters in a line to display.
             max_chars_per_line (int): Maximum number of characters in a line to display.
+            min_label_lines (int, optional): Fewest lines the label is balanced into. Defaults to 1.
 
         Returns:
             str: Processed terms separated by TERM_DELIMITER, with words combined if necessary to fit within constraints.
@@ -808,10 +815,89 @@ class Labels:
             if term.lower() not in (words_to_omit or []) and len(term) >= min_chars_per_line
         ]
 
-        # Use the combine_words function directly to handle word combinations and length constraints
-        compressed_terms = self._combine_words(list(terms), max_chars_per_line, max_label_lines)
+        return self._wrap_words(terms, max_chars_per_line, max_label_lines, min_label_lines)
 
-        return compressed_terms
+    def _wrap_words(
+        self,
+        words: List[str],
+        max_chars_per_line: int,
+        max_label_lines: int,
+        min_label_lines: int = 1,
+    ) -> str:
+        """
+        Choose the words that fit a label, then set them in even lines.
+
+        Args:
+            words (List[str]): List of words to wrap.
+            max_chars_per_line (int): Maximum number of characters in a line to display.
+            max_label_lines (int): Maximum number of lines in a label.
+            min_label_lines (int, optional): Fewest lines the label is balanced into. Defaults to 1.
+
+        Returns:
+            str: The label's lines joined by TERM_DELIMITER.
+        """
+        combined = self._combine_words(words, max_chars_per_line, max_label_lines)
+        # Without a line width there is nothing to balance against
+        if max_chars_per_line >= NO_LIMIT:
+            return combined
+
+        lines = combined.split(TERM_DELIMITER)
+        # Never balance below the fewest lines a label needs to be kept
+        at_least = min(min_label_lines, len(lines))
+        return TERM_DELIMITER.join(self._balance_lines(lines, max_chars_per_line, at_least))
+
+    def _balance_lines(
+        self, lines: List[str], max_chars_per_line: int, at_least: int = 1
+    ) -> List[str]:
+        """
+        Set the words of `lines` again in the fewest lines that hold them, as even as they go (the
+        least sum of squared line lengths, a tie ending on the shorter line), so that no short word
+        is stranded on a line of its own. A word longer than a line keeps a line of its own.
+
+        Args:
+            lines (List[str]): Lines of a label, in order.
+            max_chars_per_line (int): Maximum number of characters in a line to display.
+            at_least (int, optional): Fewest lines to return, if there are words enough. Defaults to 1.
+
+        Returns:
+            List[str]: The same words in balanced lines.
+        """
+
+        def join(line: str, word: str) -> str:
+            return f"{line}{word}" if line.endswith("-") else f"{line} {word}"
+
+        text = reduce(join, lines)
+        words = self._break_long_words(text.split(), max_chars_per_line)
+        count = len(words)
+        if count == 0:
+            return []
+
+        def cost(start: int, end: int) -> float:
+            length = len(reduce(join, words[start:end]))
+            fits = end - start == 1 or length <= max_chars_per_line
+            return length**2 if fits else np.inf
+
+        # best[i] is the cost of the words from i on, in as many lines as rounds run
+        best = [cost(start, count) for start in range(count)]
+        # breaks[k][i] is where the first of those lines ends
+        breaks = [[count] * count]
+        while len(breaks) < count and (len(breaks) < at_least or best[0] == np.inf):
+            longer, ends = [np.inf] * count, [count] * count
+            for start in range(count):
+                for end in range(start + 1, count):
+                    total = cost(start, end) + best[end]
+                    if total <= longer[start]:
+                        longer[start], ends[start] = total, end
+            best = longer
+            breaks.append(ends)
+
+        balanced, start = [], 0
+        for ends in reversed(breaks):
+            if start == count:
+                break
+            balanced.append(reduce(join, words[start : ends[start]]))
+            start = ends[start]
+        return balanced
 
     def get_annotated_label_colors(
         self,
