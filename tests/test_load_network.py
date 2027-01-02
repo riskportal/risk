@@ -126,8 +126,7 @@ def test_load_network_cyjs_rejects_invalid_node_ids(risk_obj, tmp_path, labels, 
         error: Expected error message.
     """
     nodes = [
-        {"data": {"id": label}, "position": {"x": i, "y": 0}}
-        for i, label in enumerate(labels)
+        {"data": {"id": label}, "position": {"x": i, "y": 0}} for i, label in enumerate(labels)
     ]
     edges = [{"data": {"source": "A", "target": "B"}}]
     path = tmp_path / "network.cyjs"
@@ -656,3 +655,22 @@ def test_load_network_cytoscape_leaves_the_working_directory_alone(
 
     assert list(tmp_path.iterdir()) == [existing]
 
+
+def test_kcore_pruning_keeps_the_network_node_order(risk_obj):
+    """
+    Test that the nodes left after pruning keep their order, so that a seeded run repeats.
+
+    Args:
+        risk_obj: The RISK object instance used for loading the network.
+    """
+    network = nx.Graph()
+    names = [f"gene{index}" for index in range(30)]
+    network.add_nodes_from(
+        (name, {"label": name, "x": i, "y": i % 3}) for i, name in enumerate(names)
+    )
+    # A ring of nine among thirty: pruning keeps under half, where k_core reorders nodes
+    network.add_edges_from(zip(names[:9], names[1:9] + names[:1]))
+
+    loaded = risk_obj.load_network_networkx(network=network, min_edges_per_node=2)
+
+    assert [loaded.nodes[node]["label"] for node in loaded] == names[:9]
