@@ -318,14 +318,18 @@ def _get_specific_description(
     # Find the phrase with the most of them, preferring the higher score, then the earlier phrase
     phrase_tokens = [_tokenize_term(phrase) for phrase in words_column]
     scores = scores_column.fillna(float("-inf")).tolist()
+    # A phrase may spell a chosen word in another case, so words are matched whatever their case
+    spellings = {word.casefold(): word for word in specific_words}
+    phrase_words = [
+        [spellings[token.casefold()] for token in tokens if token.casefold() in spellings]
+        for tokens in phrase_tokens
+    ]
     best_index = max(
-        range(len(phrase_tokens)),
-        key=lambda i: (len(set(specific_words) & set(phrase_tokens[i])), scores[i], -i),
+        range(len(phrase_words)),
+        key=lambda i: (len(set(phrase_words[i])), scores[i], -i),
     )
     # Write the words as they occur in that phrase, then the rest by weight
-    ordered_words = [
-        word for word in dict.fromkeys(phrase_tokens[best_index]) if word in specific_words
-    ]
+    ordered_words = list(dict.fromkeys(phrase_words[best_index]))
     ordered_words += [word for word in specific_words if word not in ordered_words]
 
     return " ".join(ordered_words)
