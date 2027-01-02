@@ -1463,3 +1463,22 @@ def test_significance_matrix_is_the_negative_log10_pvalue():
 
     assert np.allclose(right["significance_matrix"], -np.log10(enrichment_pvals))
     assert np.allclose(left["significance_matrix"], np.log10(depletion_pvals))
+
+
+def test_load_graph_refuses_an_annotation_loaded_for_another_network(risk_obj):
+    """
+    Test that an annotation whose node order is not the network's is refused rather than put on the wrong genes.
+
+    Args:
+        risk_obj: The RISK object instance used for loading.
+    """
+
+    def ring(labels):
+        network = nx.Graph()
+        network.add_nodes_from((i, {"label": label}) for i, label in enumerate(labels))
+        return network
+
+    annotation = risk_obj.load_annotation_dict(ring("abcd"), {"term": ["a", "b"]})
+
+    with pytest.raises(ValueError, match="different network"):
+        risk_obj.load_graph(ring("cdab"), annotation, stats_results={})
